@@ -2,6 +2,8 @@
 
 ## Workspace Control
 
+- Opening Workspace Control, settings or the schedule form only displays data. Changes to settings, publishing, credentials and queue entries require an explicit action submitted with an authenticated, CSRF-protected request. Keep live settings and pending work intact during rollout.
+
 - `/control/` lists every Social Poster workspace automatically, including new workspaces. Open any workspace to manage Meta credentials, synced profiles, Drive folders and posting settings. The publishing profile page includes captions, AI controls, health and logs. Run-due and Telegram report actions apply to all workspaces.
 - Schedule a specific video from a profile's linked Drive folder in the app time zone. It uses the existing publishing worker and retry rules. The regular times stay in place, and regular slots pick other available media while the video is reserved. Pending one-time posts can be canceled before the first attempt. The queue and recent outcomes appear in Workspace Control.
 - Set `CONTROL_CENTER_ALLOWED_EMAILS` in the private server environment to the approved email addresses, separated by commas. An empty setting closes access. For each approved address with an existing Social Poster account, run `python manage.py grant_control_access operator@example.com`. To provision a separate login interactively, add `--create-user USERNAME`. Use `--revoke` to remove access. Sign in at `/control/sign-in/` with the approved email and Social Poster password. Workspace Control requires a fresh sign-in after 12 hours.

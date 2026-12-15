@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .control_auth import CONTROL_GROUP, CONTROL_SESSION
-from .models import MetaCredential, PublishingTarget, ScheduledPostRun, SocialAccount
+from .models import MetaCredential, PostLog, PublishingTarget, ScheduledPostRun, SocialAccount
 from .services.publishing import pick_next_shared_file, publish_due_targets, queue_manual_publish
 
 
@@ -82,6 +82,30 @@ class WorkspaceControlTests(TestCase):
         with patch("scheduler.views.build_target_health", return_value={}):
             self.assertContains(self.client.get(reverse("scheduler:control_workspace", args=[self.second.pk])), "MovieMood")
             self.assertContains(self.client.get(reverse("scheduler:control_target", args=[self.target.pk])), "Schedule a video")
+
+    def test_opening_control_pages_keeps_settings_and_posting_queue_intact(self):
+        self.target.scheduled_runs.create(scheduled_for=self.when)
+        self.sign_in()
+        snapshot_models = (MetaCredential, PublishingTarget, ScheduledPostRun, PostLog)
+        before = [list(model.objects.order_by("pk").values()) for model in snapshot_models]
+        workspace = reverse("scheduler:control_workspace", args=[self.second.pk])
+        target = reverse("scheduler:control_target", args=[self.target.pk])
+        with (
+            patch("scheduler.services.health.list_folder_files", return_value=[self.video]),
+            patch("scheduler.services.one_time_schedule.list_folder_files", return_value=[self.video]),
+            patch("scheduler.views.publish_due_targets") as publish,
+            patch("scheduler.views.send_daily_report") as report,
+        ):
+            for page in (self.home, workspace, target, self.schedule):
+                with self.subTest(page=page):
+                    response = self.client.get(page, {"action": "run_due_posts"})
+                    self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.client.post(workspace, {"action": "unknown"}).status_code, 400)
+            self.assertEqual(self.client.post(target, {"is_active": ""}).status_code, 400)
+            self.assertEqual(self.client.post(target, {"action": "unknown"}).status_code, 400)
+            publish.assert_not_called()
+            report.assert_not_called()
+        self.assertEqual([list(model.objects.order_by("pk").values()) for model in snapshot_models], before)
 
     @patch("scheduler.services.one_time_schedule.list_folder_files")
     def test_schedule_rejects_foreign_files_and_recurring_time_then_reserves_video(self, list_files):
