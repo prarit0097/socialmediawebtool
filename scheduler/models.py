@@ -185,6 +185,7 @@ class ScheduledPostRun(models.Model):
     STATUS_BACKOFF = "backoff"
     STATUS_FAILED = "failed"
     STATUS_MISCONFIGURED = "misconfigured"
+    STATUS_CANCELED = "canceled"
     STATUS_CHOICES = [
         (STATUS_PENDING, "Pending"),
         (STATUS_RUNNING, "Running"),
@@ -194,16 +195,19 @@ class ScheduledPostRun(models.Model):
         (STATUS_BACKOFF, "Backoff"),
         (STATUS_FAILED, "Failed"),
         (STATUS_MISCONFIGURED, "Misconfigured"),
+        (STATUS_CANCELED, "Canceled"),
     ]
     TERMINAL_STATUSES = {
         STATUS_SUCCESS,
         STATUS_SKIPPED,
         STATUS_FAILED,
         STATUS_MISCONFIGURED,
+        STATUS_CANCELED,
     }
 
     target = models.ForeignKey(PublishingTarget, on_delete=models.CASCADE, related_name="scheduled_runs")
     scheduled_for = models.DateTimeField()
+    is_manual = models.BooleanField(default=False, db_default=False)
     drive_file_id = models.CharField(max_length=255, blank=True)
     drive_file_name = models.CharField(max_length=255, blank=True)
     drive_mime_type = models.CharField(max_length=120, blank=True)

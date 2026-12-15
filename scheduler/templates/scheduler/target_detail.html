@@ -25,7 +25,7 @@
         <div class="health-tile">
             <strong>Caption</strong>
             <div class="target-meta" style="margin-top: 8px;">
-                <span>{% if health.caption_found %}caption.txt found{% elif target.default_caption %}default caption set{% else %}no caption configured{% endif %}</span>
+                <span>{% if target.ai_enabled and target.ai_auto_caption_enabled %}AI caption with fallback{% elif target.default_caption %}Using saved caption{% elif health.caption_found %}Using caption.txt in Drive{% else %}No caption configured{% endif %}</span>
             </div>
         </div>
         <div class="health-tile">
@@ -47,15 +47,15 @@
             </div>
         </div>
         <div class="health-tile">
-            <strong>Backoff</strong>
+            <strong>Retry status</strong>
             <div class="target-meta" style="margin-top: 8px;">
-                {% if health.backoff_messages %}<span>active</span>{% else %}<span>none</span>{% endif %}
+                {% if health.backoff_messages %}<span>Waiting to retry</span>{% else %}<span>No retry delay</span>{% endif %}
             </div>
         </div>
         <div class="health-tile">
-            <strong>Next Slot</strong>
+            <strong>Next scheduled post</strong>
             <div class="target-meta" style="margin-top: 8px;">
-                {% if health.next_upcoming_slot %}<span>{{ health.next_upcoming_slot }}</span>{% else %}<span>-</span>{% endif %}
+                {% if target.is_active and target.credential.is_active and health.next_upcoming_slot %}<span>{{ health.next_upcoming_slot|date:"d M, g:i A T" }}</span>{% else %}<span>None scheduled</span>{% endif %}
             </div>
         </div>
     </div>
@@ -72,10 +72,10 @@
     {% endif %}
 
     <div class="actions" style="margin-bottom: 16px;">
-        <form method="post">
+        <form method="post" onsubmit="return confirm('Queue a real post to the linked Facebook or Instagram accounts?');">
             {% csrf_token %}
             <input type="hidden" name="action" value="test_post">
-            <button class="ghost" type="submit">Test Post Now</button>
+            <button class="ghost" type="submit" {% if not target.is_active or not target.credential.is_active or not target.drive_folder_id %}disabled{% endif %}>Queue a live post</button>
         </form>
         <form method="post">
             {% csrf_token %}
@@ -88,6 +88,9 @@
             <button class="ghost" type="submit">Apply AI Caption</button>
         </form>
     </div>
+    {% if latest_manual_run %}
+        <p class="muted" role="status">Last manual post · {{ latest_manual_run.get_status_display }}{% if latest_manual_run.next_retry_at %} · Retry after {{ latest_manual_run.next_retry_at|date:"d M, g:i A T" }}{% endif %}{% if latest_manual_run.last_error %} · {{ latest_manual_run.last_error }}{% endif %}</p>
+    {% endif %}
 
     <form method="post">
         {% csrf_token %}
@@ -102,22 +105,29 @@
                 </ul>
             </div>
         {% endif %}
-        {{ form.drive_folder_url.label_tag }}
+        <label for="{{ form.drive_folder_url.id_for_label }}">Google Drive folder link</label>
         {{ form.drive_folder_url }}
-        {{ form.drive_folder_id.label_tag }}
-        {{ form.drive_folder_id }}
+        {{ form.drive_folder_url.errors }}
+        {{ form.drive_folder_id.errors }}
         {{ form.posts_per_day.label_tag }}
         {{ form.posts_per_day }}
         {{ form.posting_times_json }}
         <div class="card" style="padding: 14px;">
             <h3 style="margin-bottom: 8px;">Posting Times</h3>
-            <p class="muted" style="margin-top: 0;">`Posts per day` jitna count hoga, utne exact time inputs yahan aa jayenge.</p>
+            <p class="muted" style="margin-top: 0;">Choose one time for each daily post. Times use {{ posting_timezone }}.</p>
             <div id="posting-times-list" class="stack"></div>
         </div>
-        {{ form.posting_window_start.label_tag }}
-        {{ form.posting_window_start }}
-        {{ form.posting_window_end.label_tag }}
-        {{ form.posting_window_end }}
+        <details>
+            <summary>Advanced schedule settings</summary>
+            {{ form.drive_folder_id.label_tag }}
+            {{ form.drive_folder_id }}
+            {{ form.posting_window_start.label_tag }}
+            {{ form.posting_window_start }}
+            {{ form.posting_window_start.errors }}
+            {{ form.posting_window_end.label_tag }}
+            {{ form.posting_window_end }}
+            {{ form.posting_window_end.errors }}
+        </details>
         {{ form.default_caption.label_tag }}
         {{ form.default_caption }}
         <div class="card" style="padding: 14px;">

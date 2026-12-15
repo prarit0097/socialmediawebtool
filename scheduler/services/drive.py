@@ -33,6 +33,16 @@ def extract_drive_folder_id(value: str) -> str:
     return value
 
 
+def validate_target_drive_folder(target, folder_id=None):
+    allowed_folders = settings.GOOGLE_DRIVE_OWNER_FOLDERS
+    if not allowed_folders:
+        return
+    username = target.owner.get_username() if target.owner_id else ""
+    configured = {value.strip() for value in allowed_folders.get(username, "").split(",")}
+    if (target.drive_folder_id if folder_id is None else folder_id) not in configured:
+        raise DriveConfigError("This Google Drive folder is not assigned to this workspace.")
+
+
 def get_drive_service():
     service_account_file = settings.GOOGLE_SERVICE_ACCOUNT_FILE
     if not service_account_file:
@@ -45,7 +55,7 @@ def get_drive_service():
 
     credentials = service_account.Credentials.from_service_account_file(
         service_account_file,
-        scopes=["https://www.googleapis.com/auth/drive"],
+        scopes=["https://www.googleapis.com/auth/drive.readonly"],
     )
     return build("drive", "v3", credentials=credentials, cache_discovery=False)
 
@@ -162,10 +172,6 @@ def find_caption_file(files: list[dict]) -> dict | None:
         if file_obj.get("name", "").lower() == "caption.txt":
             return file_obj
     return None
-
-
-def ensure_public_file(service, file_id: str):
-    service.permissions().create(fileId=file_id, body={"type": "anyone", "role": "reader"}).execute()
 
 
 def get_public_media_urls(file_obj: dict) -> list[str]:

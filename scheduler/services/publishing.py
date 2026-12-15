@@ -8,9 +8,8 @@ import uuid
 
 import requests
 from django.conf import settings
-from django.core.cache import cache
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import F, Max, Q
 from django.utils import timezone
 
 from scheduler.models import PostLog, PublishingTarget, ScheduledPostRun, SocialAccount
@@ -25,12 +24,23 @@ from scheduler.services.drive import (
     get_public_media_urls,
     is_publishable_media,
     list_folder_files,
+    validate_target_drive_folder,
 )
 from scheduler.services.proxy import build_proxy_urls, is_public_base_ready
+from scheduler.services.locks import process_lock
+from scheduler.services.multipart import MultipartUpload
 
 
 class PublishingError(Exception):
     pass
+
+
+class PublishUncertain(PublishingError):
+    """The server may have accepted the write before the response was lost."""
+
+
+FACEBOOK_UNCERTAIN = "Facebook publish unconfirmed"
+FACEBOOK_RETRY_APPROVED = "Retry approved after checking the live page."
 
 
 class PublishBackoff(PublishingError):
@@ -83,7 +93,6 @@ RUN_RETRY_STATUSES = (
 )
 RUN_LOCK_TTL_MINUTES = 30
 INSTAGRAM_CONTENT_LIMIT_DEFAULT = 100
-PLATFORM_PUBLISH_LOCK_TTL_SECONDS = 30 * 60
 PLATFORM_TERMINAL_LOG_STATUSES = {PostLog.STATUS_SUCCESS, PostLog.STATUS_SKIPPED}
 
 
@@ -213,7 +222,7 @@ def _recent_backoff(target: PublishingTarget, platform: str, drive_file_id: str)
             status=PostLog.STATUS_FAILED,
             created_at__gte=since,
         )
-        .exclude(message="")
+        .exclude(Q(message="") | Q(message__startswith=FACEBOOK_RETRY_APPROVED))
         .order_by("-created_at")
         .values_list("message", "created_at")[:10]
     )
@@ -282,6 +291,8 @@ def _request_with_retries(method: str, url: str, **kwargs):
         try:
             return requests.request(method, url, timeout=settings.META_GRAPH_TIMEOUT_SECONDS, **kwargs)
         except (requests.Timeout, requests.ConnectionError) as exc:
+            if method.lower() == "post":
+                raise PublishUncertain("Meta did not confirm the write.") from exc
             last_exc = exc
             if attempt >= settings.META_GRAPH_RETRY_COUNT:
                 break
@@ -294,12 +305,24 @@ def _graph_post(path: str, access_token: str, payload: dict) -> dict:
         "post",
         f"{settings.META_GRAPH_BASE_URL}{path}",
         data={**payload, "access_token": access_token},
+        allow_redirects=False,
     )
-    data = _parse_graph_response(response)
+    data = _parse_write_response(response)
     if response.status_code >= 400 or data.get("error"):
         message = _format_graph_error(data, response.text)
         raise PublishingError(message)
     return data
+
+
+def _parse_write_response(response):
+    if response.status_code >= 500 or 300 <= response.status_code < 400:
+        raise PublishUncertain(f"Meta returned HTTP {response.status_code} after a write.")
+    try:
+        return _parse_graph_response(response)
+    except PublishingError as exc:
+        if response.status_code < 400:
+            raise PublishUncertain("Meta returned an unreadable write response.") from exc
+        raise
 
 
 def _graph_post_multipart(path: str, access_token: str, payload: dict,
@@ -312,16 +335,18 @@ def _graph_post_multipart(path: str, access_token: str, payload: dict,
     attempt already waited long enough.
     """
     upload_timeout = max(settings.META_GRAPH_TIMEOUT_SECONDS, 300)
+    body = MultipartUpload({**payload, "access_token": access_token}, file_field, file_data)
     try:
         response = requests.post(
             f"{settings.META_GRAPH_BASE_URL}{path}",
-            data={**payload, "access_token": access_token},
-            files={file_field: file_data},
+            data=body,
+            headers={"Content-Type": body.content_type},
             timeout=upload_timeout,
+            allow_redirects=False,
         )
-    except (requests.Timeout, requests.ConnectionError) as exc:
-        raise PublishingError(f"Binary upload failed: {exc}")
-    data = _parse_graph_response(response)
+    except (requests.Timeout, requests.ConnectionError, OSError) as exc:
+        raise PublishUncertain("Meta did not confirm the binary upload.") from exc
+    data = _parse_write_response(response)
     if response.status_code >= 400 or data.get("error"):
         message = _format_graph_error(data, response.text)
         raise PublishingError(message)
@@ -380,12 +405,30 @@ def ensure_scheduled_runs(target: PublishingTarget, now) -> list[ScheduledPostRu
             run, _ = ScheduledPostRun.objects.get_or_create(target=target, scheduled_for=slot)
         except IntegrityError:
             run = ScheduledPostRun.objects.get(target=target, scheduled_for=slot)
+        if run.status == ScheduledPostRun.STATUS_CANCELED:
+            ScheduledPostRun.objects.filter(pk=run.pk, status=ScheduledPostRun.STATUS_CANCELED).update(
+                status=ScheduledPostRun.STATUS_PENDING, next_retry_at=None, last_error=""
+            )
+            run.refresh_from_db()
         if run.status not in ScheduledPostRun.TERMINAL_STATUSES:
             _sync_run_successes(run, active_platforms)
             if run.status == ScheduledPostRun.STATUS_SUCCESS:
                 run.save(update_fields=["drive_file_id", "drive_file_name", "status", "platform_status", "next_retry_at", "last_error", "updated_at"])
         runs.append(run)
     return runs
+
+
+def cancel_removed_slots(target: PublishingTarget, now=None):
+    now = timezone.localtime(now or timezone.now())
+    runs = target.scheduled_runs.filter(is_manual=False, status__in=RUN_RETRY_STATUSES)
+    for run in runs.only("scheduled_for"):
+        if run.scheduled_for not in get_daily_slots(target, run.scheduled_for):
+            runs.filter(pk=run.pk).update(
+                status=ScheduledPostRun.STATUS_CANCELED,
+                next_retry_at=None,
+                last_error="Removed from the posting schedule.",
+                updated_at=now,
+            )
 
 
 def _run_due_queryset(target: PublishingTarget, now):
@@ -474,6 +517,7 @@ def _locked_file_from_run(run: ScheduledPostRun) -> dict:
 
 
 def pick_next_file(target: PublishingTarget) -> dict:
+    validate_target_drive_folder(target)
     files = list_folder_files(target.drive_folder_id)
     media_files = [file_obj for file_obj in files if is_publishable_media(file_obj)]
     used_ids = list(
@@ -521,6 +565,7 @@ def _get_slot_locked_file(target: PublishingTarget, scheduled_for) -> dict:
 
 
 def pick_next_shared_file(target: PublishingTarget) -> dict:
+    validate_target_drive_folder(target)
     files = list_folder_files(target.drive_folder_id)
     media_files = [file_obj for file_obj in files if is_publishable_media(file_obj)]
     active_platforms = set(_active_platforms(target))
@@ -532,10 +577,15 @@ def pick_next_shared_file(target: PublishingTarget) -> dict:
     terminal_map = {}
     for row in terminal_rows:
         terminal_map.setdefault(row["drive_file_id"], set()).add(row["platform"])
+    unconfirmed_facebook = set(target.post_logs.filter(
+        platform=SocialAccount.FACEBOOK, message__startswith=FACEBOOK_UNCERTAIN
+    ).values_list("drive_file_id", flat=True))
 
     for file_obj in media_files:
-        if terminal_map.get(file_obj["id"], set()) != active_platforms:
+        if file_obj["id"] not in unconfirmed_facebook and terminal_map.get(file_obj["id"], set()) != active_platforms:
             return file_obj
+    if any(file_obj["id"] in unconfirmed_facebook and terminal_map.get(file_obj["id"], set()) != active_platforms for file_obj in media_files):
+        raise PublishingError("No new media available. An unconfirmed Facebook post needs a live-page check.")
     if media_files:
         raise PublishingError("All unique media files in the configured Google Drive folder have already been published on every active platform. Add new files to continue posting.")
     raise PublishingError("No publishable image or video files found in the configured Google Drive folder.")
@@ -563,8 +613,8 @@ def _platform_terminal_for_file(target: PublishingTarget, platform: str, drive_f
     )
 
 
-def _platform_publish_lock_key(target: PublishingTarget, platform: str, drive_file_id: str) -> str:
-    return f"publish-platform:{target.id}:{platform}:{drive_file_id}"
+def _platform_publish_lock_key(target: PublishingTarget, platform: str) -> str:
+    return f"publish-platform:{target.id}:{platform}"
 
 
 def _slot_is_complete(target: PublishingTarget, scheduled_for, active_platforms: set[str]) -> bool:
@@ -662,7 +712,9 @@ def _publish_to_facebook(target: PublishingTarget, file_obj: dict) -> str:
                         "source",
                         (filename, file_handle, content_type),
                     )
-            return result.get("post_id") or result.get("id", "")
+            return _facebook_post_id(result)
+        except PublishUncertain:
+            raise
         except PublishingError as exc:
             errors.append(f"binary upload -> {exc}")
 
@@ -696,10 +748,19 @@ def _publish_to_facebook(target: PublishingTarget, file_obj: dict) -> str:
                         "published": "true",
                     },
                 )
-            return result.get("post_id") or result.get("id", "")
+            return _facebook_post_id(result)
+        except PublishUncertain:
+            raise
         except PublishingError as exc:
             errors.append(f"{media_url} -> {exc}")
     raise PublishingError("Facebook publish failed: " + " | ".join(errors))
+
+
+def _facebook_post_id(result):
+    post_id = result.get("post_id") or result.get("id")
+    if not post_id:
+        raise PublishUncertain("Meta returned no Facebook post ID.")
+    return post_id
 
 
 def _check_instagram_content_publishing_limit(instagram_account_id: str, access_token: str) -> None:
@@ -785,20 +846,12 @@ def _publish_to_instagram(target: PublishingTarget, file_obj: dict) -> str:
                 except PublishingError as publish_exc:
                     raise InstagramContainerError(str(publish_exc), container_id=container_id)
             try:
-                publish_started_at = timezone.now()
                 publish = _publish_instagram_container(target.instagram_account.external_id, container_id, token)
                 return publish.get("id") or container_id
             except PublishingError as exc:
                 if _is_instagram_publish_action_limit(str(exc)):
                     if _instagram_container_is_published(container_id, token):
                         return container_id
-                    live_media_id = _recent_instagram_media_id_after(
-                        target.instagram_account.external_id,
-                        token,
-                        publish_started_at,
-                    )
-                    if live_media_id:
-                        return live_media_id
                 raise InstagramContainerError(str(exc), container_id=container_id)
         except InstagramContainerError as exc:
             errors.append(f"{media_url} -> {exc}")
@@ -849,43 +902,6 @@ def _instagram_container_is_published(container_id: str, access_token: str) -> b
         return False
     status_code = (container.get("status_code") or container.get("status") or "").upper()
     return status_code == "PUBLISHED"
-
-
-def _parse_instagram_timestamp(value: str):
-    if not value:
-        return None
-    normalized = value.replace("Z", "+00:00")
-    try:
-        parsed = datetime.fromisoformat(normalized)
-    except ValueError:
-        return None
-    if timezone.is_naive(parsed):
-        parsed = timezone.make_aware(parsed, timezone.utc)
-    return parsed
-
-
-def _recent_instagram_media_id_after(instagram_account_id: str, access_token: str, published_after) -> str:
-    try:
-        media = _graph_get(
-            f"/{instagram_account_id}/media",
-            access_token,
-            {"fields": "id,timestamp", "limit": 5},
-        )
-    except PublishingError:
-        return ""
-    rows = media.get("data") if isinstance(media, dict) else None
-    if not isinstance(rows, list):
-        return ""
-    threshold = published_after - timedelta(minutes=2)
-    candidates = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        media_id = row.get("id") or ""
-        timestamp = _parse_instagram_timestamp(row.get("timestamp") or "")
-        if media_id and timestamp and timestamp >= threshold:
-            candidates.append(media_id)
-    return candidates[0] if len(candidates) == 1 else ""
 
 
 def _is_instagram_status_poll_auth_error(exc: PublishingError) -> bool:
@@ -961,18 +977,16 @@ def publish_platform(
     file_obj = file_obj or _get_slot_locked_file(target, scheduled_for)
     if _platform_already_succeeded_for_file(target, platform, file_obj["id"]):
         return
-    lock_key = _platform_publish_lock_key(target, platform, file_obj["id"])
-    if not cache.add(lock_key, "1", timeout=PLATFORM_PUBLISH_LOCK_TTL_SECONDS):
-        raise PublishBackoff(
-            "Another publish run is already active for this target/platform/file.",
-            retry_at=timezone.now() + timedelta(minutes=_scheduler_partial_retry_minutes()),
-        )
-    try:
+    lock_key = _platform_publish_lock_key(target, platform)
+    with process_lock(lock_key) as acquired:
+        if not acquired:
+            raise PublishBackoff(
+                "Another publish run is already active for this target and platform.",
+                retry_at=timezone.now() + timedelta(minutes=_scheduler_partial_retry_minutes()),
+            )
         if _platform_already_succeeded_for_file(target, platform, file_obj["id"]):
             return
         _publish_platform_with_lock(target, platform, scheduled_for, file_obj, scheduled_run)
-    finally:
-        cache.delete(lock_key)
 
 
 def _publish_platform_with_lock(
@@ -982,6 +996,10 @@ def _publish_platform_with_lock(
     file_obj: dict,
     scheduled_run: ScheduledPostRun | None = None,
 ) -> None:
+    if platform == SocialAccount.FACEBOOK and target.post_logs.filter(
+        platform=platform, drive_file_id=file_obj["id"], message__startswith=FACEBOOK_UNCERTAIN
+    ).exists():
+        raise PublishingError(f"{FACEBOOK_UNCERTAIN}. Verify the live page before retrying this file.")
     backoff_message, retry_at = _recent_backoff(target, platform, file_obj["id"])
     if not backoff_message:
         backoff_message, retry_at = _recent_credential_backoff(target, platform)
@@ -999,6 +1017,7 @@ def _publish_platform_with_lock(
         scheduled_for=scheduled_for,
         drive_file_id=file_obj["id"],
         drive_file_name=file_obj["name"],
+        message=FACEBOOK_UNCERTAIN if platform == SocialAccount.FACEBOOK else "",
     )
     try:
         creation_id = _publish_to_facebook(target, file_obj) if platform == SocialAccount.FACEBOOK else _publish_to_instagram(target, file_obj)
@@ -1020,6 +1039,8 @@ def _publish_platform_with_lock(
                 f"container {exc.container_id} instead of creating a duplicate container."
             )
         log.message = build_rejection_diagnostics(platform, file_obj, str(exc)) + uncertain_suffix + warning_suffix
+        if platform == SocialAccount.FACEBOOK and isinstance(exc, PublishUncertain):
+            log.message = f"{FACEBOOK_UNCERTAIN}. Verify the live page before retrying. {log.message}"
         log.save()
         raise
 
@@ -1061,19 +1082,31 @@ def publish_target(target: PublishingTarget, scheduled_for=None, scheduled_run: 
     target.save(update_fields=["last_posted_at", "last_status", "last_error", "updated_at"])
 
 
-def publish_target_now(target: PublishingTarget) -> None:
+def queue_manual_publish(target: PublishingTarget) -> ScheduledPostRun:
     if not target.is_active:
         raise PublishingError("Target is inactive.")
     if not target.credential.is_active:
         raise PublishingError("Meta credential is archived.")
     if not target.drive_folder_id:
         raise PublishingError("Drive folder is not configured for this target.")
-    scheduled_for = timezone.now()
-    run, _ = ScheduledPostRun.objects.get_or_create(target=target, scheduled_for=scheduled_for)
-    claimed = _claim_run(run, scheduled_for)
+    if not _active_platforms(target):
+        raise PublishingError("Link a Facebook Page or Instagram account before publishing.")
+    with process_lock(f"manual-queue:{target.pk}") as acquired:
+        if not acquired or target.scheduled_runs.filter(
+            is_manual=True,
+            status__in=(*RUN_RETRY_STATUSES, ScheduledPostRun.STATUS_RUNNING),
+            scheduled_for__gte=_backlog_start(timezone.now()),
+        ).exists():
+            raise PublishBackoff("A manual publish is already queued for this profile.")
+        return target.scheduled_runs.create(is_manual=True, scheduled_for=timezone.now())
+
+
+def publish_target_now(target: PublishingTarget) -> None:
+    run = queue_manual_publish(target)
+    claimed = _claim_run(run, run.scheduled_for)
     if not claimed:
         raise PublishBackoff("Another publish run is already active for this target/slot.")
-    outcome = process_scheduled_run(claimed, scheduled_for)
+    outcome = process_scheduled_run(claimed, run.scheduled_for)
     if outcome in {"backoff", "failed", "misconfigured", "content_exhausted"}:
         raise PublishingError(claimed.last_error or target.last_error or "Manual publish did not complete.")
 
@@ -1087,7 +1120,7 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
     run.next_retry_at = None
     run.last_error = ""
     _sync_run_successes(run, active_platforms)
-    if run.status == ScheduledPostRun.STATUS_SUCCESS:
+    if run.status in {ScheduledPostRun.STATUS_SUCCESS, ScheduledPostRun.STATUS_SKIPPED}:
         run.lock_owner = ""
         run.locked_at = None
         run.save(update_fields=["attempt_count", "drive_file_id", "drive_file_name", "status", "platform_status", "next_retry_at", "last_error", "lock_owner", "locked_at", "updated_at"])
@@ -1118,6 +1151,7 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
         return "misconfigured"
 
     try:
+        validate_target_drive_folder(target)
         file_obj = _locked_file_from_run(run)
     except (PublishingError, DriveConfigError) as exc:
         message = str(exc)
@@ -1138,6 +1172,8 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
     published_any = False
 
     for platform in active_platforms:
+        if statuses.get(platform) == PostLog.STATUS_SKIPPED:
+            continue
         if _platform_already_succeeded_for_file(target, platform, file_obj["id"]):
             statuses[platform] = PostLog.STATUS_SUCCESS
             continue
@@ -1158,7 +1194,10 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
     messages = failures + backoffs
     retry_minutes = max((_backoff_minutes_for_failure(message) for message in messages), default=0)
 
-    if all_success:
+    if all(statuses.get(platform) in PLATFORM_TERMINAL_LOG_STATUSES for platform in active_platforms) and not all_success:
+        run.status = ScheduledPostRun.STATUS_SKIPPED
+        outcome = "skipped"
+    elif all_success:
         run.status = ScheduledPostRun.STATUS_SUCCESS
         run.next_retry_at = None
         run.last_error = ""
@@ -1220,6 +1259,11 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
 
 def publish_due_targets(reference_time=None) -> dict:
     now = timezone.localtime(reference_time or timezone.now())
+    with process_lock("due-post-tick") as acquired:
+        return _publish_due_targets(now, acquired)
+
+
+def _publish_due_targets(now, acquired) -> dict:
     success = 0
     failed = 0
     skipped = 0
@@ -1229,7 +1273,12 @@ def publish_due_targets(reference_time=None) -> dict:
     checked_targets = 0
     processed_runs = 0
     max_runs = _scheduler_max_runs_per_tick()
-    targets = PublishingTarget.objects.filter(is_active=True, credential__is_active=True).select_related("credential", "facebook_account", "instagram_account")
+    targets = (
+        PublishingTarget.objects.filter(is_active=True, credential__is_active=True)
+        .select_related("credential", "facebook_account", "instagram_account")
+        .annotate(last_run_attempt=Max("scheduled_runs__updated_at", filter=Q(scheduled_runs__attempt_count__gt=0)))
+        .order_by(F("last_run_attempt").asc(nulls_first=True), "display_name", "pk")
+    ) if acquired else ()
     for target in targets:
         checked_targets += 1
         if processed_runs >= max_runs:

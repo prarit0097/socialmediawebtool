@@ -4,7 +4,7 @@ from datetime import datetime
 from django import forms
 
 from .models import MetaCredential, PublishingTarget
-from .services.drive import extract_drive_folder_id
+from .services.drive import DriveConfigError, extract_drive_folder_id, validate_target_drive_folder
 
 
 class MetaCredentialForm(forms.ModelForm):
@@ -70,8 +70,13 @@ class PublishingTargetForm(forms.ModelForm):
         cleaned_data = super().clean()
         folder_url = cleaned_data.get("drive_folder_url", "").strip()
         folder_id = cleaned_data.get("drive_folder_id", "").strip()
-        if folder_url and not folder_id:
+        if folder_url and (not folder_id or "drive_folder_url" in self.changed_data):
             cleaned_data["drive_folder_id"] = extract_drive_folder_id(folder_url)
+        if cleaned_data.get("drive_folder_id"):
+            try:
+                validate_target_drive_folder(self.instance, cleaned_data["drive_folder_id"])
+            except DriveConfigError as exc:
+                self.add_error("drive_folder_id", str(exc))
         if cleaned_data.get("posting_window_start") and cleaned_data.get("posting_window_end"):
             if cleaned_data["posting_window_start"] >= cleaned_data["posting_window_end"]:
                 raise forms.ValidationError("Posting window end time must be later than start time.")
@@ -92,7 +97,7 @@ class PublishingTargetForm(forms.ModelForm):
                     raise forms.ValidationError("Please fill all posting time slots or delete unused ones.")
                 try:
                     parsed = datetime.strptime(value, "%H:%M").time()
-                except ValueError:
+                except (TypeError, ValueError):
                     raise forms.ValidationError(f"Invalid posting time: {value}")
                 parsed_times.append(parsed.strftime("%H:%M"))
         if not parsed_times:

@@ -1875,30 +1875,25 @@ class AIViewFlowTest(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "openai/gpt-4.1-mini")
 
-    def test_test_post_starts_in_background_and_redirects(self):
-        from unittest.mock import patch
-
+    def test_test_post_queues_a_durable_run_and_redirects(self):
         credential = MetaCredential.objects.create(label="Test", access_token="token", owner=self.user)
+        page = credential.accounts.create(platform="facebook", external_id="view3", access_token="page-token")
         target = PublishingTarget.objects.create(
             credential=credential,
             owner=self.user,
             sync_key="fb:view3",
             display_name="Async Test Post",
             drive_folder_id="folder",
+            facebook_account=page,
         )
 
-        with patch("scheduler.views.threading.Thread") as thread_mock:
-            response = self.client.post(
-                reverse("scheduler:target_detail", args=[target.pk]),
-                {"action": "test_post"},
-                follow=True,
-            )
-
-        target.refresh_from_db()
-        self.assertEqual(target.last_status, "running")
-        self.assertEqual(target.last_error, "")
-        thread_mock.assert_called_once()
-        self.assertContains(response, "Test post started in background.")
+        response = self.client.post(
+            reverse("scheduler:target_detail", args=[target.pk]),
+            {"action": "test_post"},
+            follow=True,
+        )
+        self.assertEqual(target.scheduled_runs.get(is_manual=True).status, ScheduledPostRun.STATUS_PENDING)
+        self.assertContains(response, "Post queued.")
 
 
 class TelegramReportTest(TestCase):
@@ -2897,7 +2892,7 @@ class InstagramPublishTest(TestCase):
         self.assertEqual(log.message, "Instagram post published.")
 
     @override_settings(PUBLIC_APP_BASE_URL="https://example.com")
-    def test_publish_platform_marks_instagram_success_when_action_limit_error_has_one_new_live_media(self):
+    def test_publish_platform_does_not_attribute_an_unrelated_instagram_post(self):
         from unittest.mock import patch
 
         credential = MetaCredential.objects.create(label="Test", access_token="token")
@@ -2930,11 +2925,12 @@ class InstagramPublishTest(TestCase):
                 PublishingError("Application request limit reached | Meta error details: type=OAuthException, code=4, subcode=2207051"),
             ],
         ):
-            publish_platform(target, SocialAccount.INSTAGRAM, file_obj=file_obj)
+            with self.assertRaises(PublishingError):
+                publish_platform(target, SocialAccount.INSTAGRAM, file_obj=file_obj)
 
         log = target.post_logs.get(platform=SocialAccount.INSTAGRAM)
-        self.assertEqual(log.status, PostLog.STATUS_SUCCESS)
-        self.assertEqual(log.meta_creation_id, "live-media-1")
+        self.assertEqual(log.status, PostLog.STATUS_FAILED)
+        self.assertEqual(log.meta_creation_id, "container-live-list")
 
     @override_settings(PUBLIC_APP_BASE_URL="https://example.com")
     def test_publish_platform_does_not_mark_instagram_success_when_live_media_match_is_ambiguous(self):
@@ -3106,7 +3102,9 @@ class InstagramPublishTest(TestCase):
         )
         file_obj = {"id": "file-lock", "name": "POST.mp4", "mimeType": "video/mp4"}
 
-        with patch("scheduler.services.publishing.cache.add", return_value=False), patch(
+        from contextlib import nullcontext
+
+        with patch("scheduler.services.publishing.process_lock", return_value=nullcontext(False)), patch(
             "scheduler.services.publishing._publish_to_instagram"
         ) as publish_mock:
             with self.assertRaisesMessage(PublishBackoff, "already active"):

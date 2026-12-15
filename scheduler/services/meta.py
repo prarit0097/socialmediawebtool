@@ -70,20 +70,37 @@ def _fetch_pages(access_token: str) -> list[dict]:
 
     try:
         result = _graph_get("/me/accounts", access_token, {"fields": page_fields})
-        return result.get("data", [])
     except MetaAPIError as exc:
         errors.append(str(exc))
+    else:
+        return _collect_pages(result, access_token, page_fields)
 
     try:
         result = _graph_get("/me", access_token, {"fields": f"accounts{{{page_fields}}}"})
-        return result.get("accounts", {}).get("data", [])
+        accounts = result.get("accounts", {})
     except MetaAPIError as exc:
         errors.append(str(exc))
+    else:
+        return _collect_pages(accounts, access_token, page_fields)
 
     raise MetaAPIError(
         "Unable to fetch Facebook pages. Use a long-lived user token with pages_show_list and business_management permissions. "
         f"Meta response: {' | '.join(errors)}"
     )
+
+
+def _collect_pages(result, access_token, fields):
+    pages = list(result.get("data", []))
+    seen = set()
+    while (paging := result.get("paging") or {}).get("next"):
+        cursor = (paging.get("cursors") or {}).get("after")
+        if not cursor or cursor in seen:
+            raise MetaAPIError("Meta returned an incomplete or repeated page cursor. Sync can be retried.")
+        seen.add(cursor)
+        # Follow pagination on the configured Graph host using the cursor only.
+        result = _graph_get("/me/accounts", access_token, {"fields": fields, "after": cursor})
+        pages.extend(result.get("data", []))
+    return pages
 
 
 def fetch_meta_assets(access_token: str) -> AssetBundle:
@@ -104,7 +121,8 @@ def fetch_meta_assets(access_token: str) -> AssetBundle:
             extra = _graph_get("/me", access_token, {"fields": field_name})
         except MetaAPIError:
             continue
-        for item in extra.get("instagram_accounts", []):
+        direct = extra.get("instagram_accounts", [])
+        for item in direct.get("data", []) if isinstance(direct, dict) else direct:
             instagram_map[item["id"]] = item
         for business in extra.get("businesses", {}).get("data", []):
             for bucket in ("instagram_accounts", "owned_instagram_accounts"):

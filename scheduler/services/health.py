@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from scheduler.models import PostLog, PublishingTarget, ScheduledPostRun
 from scheduler.services.compliance import SUPPORTED_INSTAGRAM_VIDEO_TYPES, build_target_policy_warnings
-from scheduler.services.drive import DriveConfigError, find_caption_file, is_publishable_media, list_folder_files
+from scheduler.services.drive import DriveConfigError, find_caption_file, is_publishable_media, list_folder_files, validate_target_drive_folder
 from scheduler.services.proxy import is_public_base_ready
 
 
@@ -111,6 +111,7 @@ def build_target_health(target: PublishingTarget) -> dict:
         issues.append("Drive folder not configured.")
     else:
         try:
+            validate_target_drive_folder(target)
             files = list_folder_files(target.drive_folder_id)
             file_count = len(files)
             media_files = [file_obj for file_obj in files if is_publishable_media(file_obj)]

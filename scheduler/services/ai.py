@@ -10,7 +10,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from scheduler.models import AIMediaInsight, PostLog, PublishingTarget, SocialAccount
-from scheduler.services.drive import is_publishable_media, list_folder_files
+from scheduler.services.drive import DriveConfigError, is_publishable_media, list_folder_files, validate_target_drive_folder
 
 
 class AIServiceError(Exception):
@@ -250,6 +250,10 @@ def _quality_signal(target: PublishingTarget, file_obj: dict) -> tuple[str, list
 
 
 def _next_candidate_file(target: PublishingTarget) -> dict:
+    try:
+        validate_target_drive_folder(target)
+    except DriveConfigError as exc:
+        raise AIServiceError(str(exc)) from exc
     files = list_folder_files(target.drive_folder_id)
     media_files = [file_obj for file_obj in files if is_publishable_media(file_obj)]
     active_platforms = set()

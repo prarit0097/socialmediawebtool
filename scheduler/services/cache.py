@@ -4,6 +4,7 @@ from pathlib import Path
 import uuid
 
 from django.conf import settings
+from django.core import signing
 from django.urls import reverse
 from django.utils import timezone
 
@@ -11,6 +12,8 @@ from scheduler.models import MediaAsset, PublishingTarget
 from scheduler.services.drive import download_drive_file, download_drive_file_to_path, get_drive_file_metadata
 from scheduler.services.media_transform import build_facebook_ready_image, build_instagram_ready_image
 from scheduler.services.proxy import is_public_base_ready
+
+PUBLIC_MEDIA_SALT = "scheduler.cached-media"
 
 
 def _cache_dir() -> Path:
@@ -29,7 +32,11 @@ def _safe_filename(name: str, fallback_ext: str = "") -> str:
 def build_public_asset_url(asset: MediaAsset) -> str:
     base = settings.PUBLIC_APP_BASE_URL.rstrip("/") + "/"
     path = reverse("scheduler:public_media", kwargs={"public_key": str(asset.public_key), "filename": asset.public_filename})
-    return base + path.lstrip("/")
+    url = base + path.lstrip("/")
+    if settings.PUBLIC_MEDIA_REQUIRE_SIGNATURE:
+        token = signing.TimestampSigner(salt=PUBLIC_MEDIA_SALT).sign(str(asset.public_key))
+        url += "?signature=" + token
+    return url
 
 
 def _drive_fingerprint(metadata: dict, fallback: dict) -> str:

@@ -1,5 +1,16 @@
 # Social Poster
 
+## 2026-12-15 local rollout
+
+- Dashboard par next posting time, queue state aur retry status clearer hain. Target settings mein Drive folder link, schedule time zone aur latest manual-post status dikhte hain. **Queue a live post** real post request store karta hai. Scheduler us request ko pick karta hai.
+- Schedule edit par removed times ki unclaimed pending/retry rows canceled mark hoti hain. Completed history aur manual rows preserve hoti hain. Already-running publish complete ho sakta hai. Wahi slot wapas add karne par due row recover ho sakti hai.
+- Facebook upload file ko stream karta hai. Meta outcome unclear ho to same file automatically resend nahi hoti. Post live mile to `reconcile_live_post` use karein. Post absent verify ho to `release_unconfirmed_facebook` se later slots ke liye retry allow karein. Unconfirmed file ke liye `skip_media_platform` bhi available hai. New files continue ho sakti hain. Instagram recovery exact container status use karti hai.
+- Scheduler, due-post ticks aur publishing single VPS par shared process locks use karte hain. Recently unserved profiles ko priority milti hai. Existing per-tick limit apply hoti hai. Meta Page sync multiple result pages read karta hai.
+- Telegram report scheduled slots completed aur incomplete count dikhati hai. Historical run records use hote hain. Missing run history ke liye current schedule se estimate hota hai. Manual posts daily publish totals mein count hote hain.
+- Aaj ke due slots same day recover ho sakte hain. Pehle se bani rows par scheduler `SCHEDULER_BACKLOG_DAYS` apply karta hai. `SCHEDULER_CATCHUP_MINUTES` diagnosis labels ke liye hai. Facebook upload method aur post reach ka causal link is repo mein verify nahi hua hai.
+- Drive service account read-only hai. Optional `GOOGLE_DRIVE_OWNER_FOLDERS_JSON` username ko comma-separated Drive folder IDs se map karta hai. Optional `PUBLIC_MEDIA_REQUIRE_SIGNATURE=true` expiring signed links enforce karta hai. Existing mappings aur Meta media fetch test karke ye settings enable karein.
+- Migration `0009_manual_and_canceled_runs` existing runs delete ya reset nahi karti. Database default purane scheduler ke inserts ko expanded schema par compatible rakhta hai. Old aur new scheduler ko ek saath run karne ke liye is compatibility ka use na karein. Live deployment pending hai.
+
 ## Ye Web App Kya Karta Hai
 Ye ek Django web app hai jo Google Drive ke folder se files uthakar Facebook Page aur Instagram account par automatically post karne ke liye banaya gaya hai.
 
@@ -41,7 +52,7 @@ Simple words me:
 
 ## Important Rules Jo App Follow Karti Hai
 - Facebook aur Instagram same current file par rehne ki koshish karte hain.
-- Next file tab tak pick nahi hoti jab tak current file dono platforms par success na ho.
+- Same run assigned file ko retain karti hai. Queue active platforms ke success ya explicit skip records follow karti hai. Unconfirmed Facebook media hold hoti hai aur new files continue ho sakti hain.
 - `caption.txt` file ko caption source ke roop me use kiya ja sakta hai.
 - Instagram image ko app optimized JPEG me convert karke bhejne ki koshish karti hai.
 - Google Drive file ko pehle cached public asset me materialize karke Meta ko stable URL diya jata hai.
@@ -74,7 +85,7 @@ App ab multi-user hai: har user ka apna isolated workspace hota hai. Software le
 - Per-file backoff, per-credential backoff, same-file dedup, aur publish lock — sab per-target/per-credential hain, isliye ek user ka backoff/lock dusre user ko block nahi karta.
 
 **Lekin agar do alag app-users SAME physical page/account par post karein** (jaise admin token A se aur doosra user token B se same `nirogidhara` par), to ye Meta-side baatein dhyaan rakho (ye app ki bug nahi, Meta ka real behaviour hai):
-1. **Meta quota share hoga.** Instagram ka publish limit (~25 posts/24h) **per account** hota hai. Same account par dono users ke posts us limit me **combined** ginenge. Limit hit hone par app gracefully **backoff** karti hai (crash nahi), post bas delay ho sakta hai.
+1. **Meta quota share hoga.** Same Instagram account par dono users ki API publishing usage combined hoti hai. App Meta ke publishing-limit response ke basis par backoff karti hai.
 2. **Same content = double post.** Duplicate-prevention **per-target** hai, per-page nahi. Agar dono users same Drive folder/files post karein to page par har post **do baar** aayega. Isse bachne ke liye alag content/folder rakho.
 3. Token A aur token B se same page par post karna Meta ke hisaab se valid hai — koi token clash nahi hota.
 
@@ -261,16 +272,16 @@ systemctl reload nginx
 journalctl -u socialposter-web.service -n 50 --no-pager -l
 ```
 
-### VPS Par Full Safe Deploy Sequence
-```bash
-cd /opt/drive-to-meta-scheduler/app
-git pull origin main
-systemctl restart socialposter-web.service
-systemctl restart socialposter-scheduler.service
-git rev-parse --short HEAD
-systemctl status socialposter-web.service --no-pager
-systemctl status socialposter-scheduler.service --no-pager
-```
+### VPS Par Queue-Preserving Deploy
+
+Local preflight mein migration `0009` ke baad copied DB ke existing scheduler records same rahe. Local DB copy mein queued runs nahi the, isliye pending, running, backoff timing aur partial-success recovery ko separately seeded old-schema DB par exercise kiya gaya. VPS queue, next due slot aur in-flight publish state ki read-only verification cutover se pehle pending hai.
+
+1. Release ko separate checkout/database copy par test karein. Live server par current Git revision, scheduler heartbeat, running rows, future retry timestamps aur next due slot read-only check karein. Next slot se enough gap choose karein, especially backlog aur slow Meta calls ko account karke.
+2. Web posting entry points pause karein so dashboard ya old background test posts naya work start na karein. Current tick aur in-flight publishes ko finish hone dein. Unconfirmed Meta post ya unexplained running row ho to live platform aur logs se reconcile karein. Force-stop se Meta publish succeed hone aur local success row save na hone ka risk hai.
+3. Idle scheduler aur web workers stop karein. Confirm karein koi standalone `run_due_posts` process active nahi hai. Old aur new versions alag process locks use karte hain.
+4. Consistent SQLite backup aur pre-deploy revision save karein. Existing database, media cache, credentials aur schedule files retain karein. Approved revision load karke `manage.py check`, `manage.py migrate --plan` aur `manage.py migrate` run karein. Apply ke turant baad, scheduler start karne se pehle, existing queue states aur retry times ko pre-deploy check se compare karein.
+5. Web aur scheduler start karein. One scheduler instance, normal heartbeat aur first natural due slot ka Facebook/Instagram result verify karein. Verification ke liye extra manual post trigger karna required nahi hai.
+6. Rollback required ho to pehle in-flight work drain karein. New code se queued manual rows inspect karein, kyunki previous scheduler unhe ordinary scheduled rows jaisa process kar sakta hai. Expanded DB schema par previous revision read/insert kar sakti hai. Agar deployment ke baad real posts hui hain, old backup restore karne se updated posting history lose ho sakti hai, isliye current DB state preserve karein.
 
 ## Current Status
 - Web app chal rahi hai

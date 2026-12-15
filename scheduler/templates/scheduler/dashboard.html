@@ -3,7 +3,7 @@
 {% block content %}
 <section class="card" style="margin-bottom: 20px;">
     <div class="section-title">
-        <h2>Active Scheduling Profiles</h2>
+        <h2>Scheduled posting</h2>
         <span class="badge connected">{{ active_scheduled_targets|length }} active</span>
     </div>
     <div class="row-list">
@@ -18,20 +18,18 @@
                     <span class="badge {{ item.health.overall }}">{{ item.health.overall }}</span>
                 </div>
                 <div class="target-meta">
-                    <span>Drive: {{ item.target.drive_folder_id }}</span>
-                    <span>Files: {{ item.health.file_count }}</span>
-                    <span>Media: {{ item.health.media_count }}</span>
-                    <span>Cached: {{ item.health.cached_asset_count }}</span>
+                    {% if item.health.next_upcoming_slot %}<span>Next post {{ item.health.next_upcoming_slot|date:"d M, g:i A T" }}</span>{% endif %}
+                    <span>{{ item.health.media_count }} media files</span>
                 </div>
                 <div class="target-meta">
                     {% if item.health.current_file %}<span>Current: {{ item.health.current_file.name }}</span>{% endif %}
                     {% if item.health.pending_platforms %}<span>Pending: {{ item.health.pending_platforms|join:", " }}</span>{% endif %}
-                    {% if item.health.backoff_messages %}<span>Backoff active</span>{% endif %}
-                    {% if item.health.content_exhausted %}<span>Content exhausted</span>{% endif %}
+                    {% if item.health.backoff_messages %}<span>Waiting to retry</span>{% endif %}
+                    {% if item.health.content_exhausted %}<span>Add new media to Drive</span>{% endif %}
                 </div>
             </a>
         {% empty %}
-            <p class="muted">Abhi koi active scheduling profile configured nahi hai.</p>
+            <p class="muted">Add a Meta token, open a synced profile, then link its Google Drive folder and choose posting times.</p>
         {% endfor %}
     </div>
 </section>
@@ -44,8 +42,10 @@
                 <input type="hidden" name="action" value="add_token">
                 {{ form.label.label_tag }}
                 {{ form.label }}
+                {{ form.label.errors }}
                 {{ form.access_token.label_tag }}
                 {{ form.access_token }}
+                {{ form.access_token.errors }}
                 <button type="submit">Save token and sync</button>
             </form>
         </section>

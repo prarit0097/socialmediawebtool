@@ -1,10 +1,10 @@
 from pathlib import Path
-import threading
 
 from django.db.models import Count, Q
-from django.db import close_old_connections
+from django.db import transaction
 from django.http import FileResponse, HttpResponse
-from django.core.signing import BadSignature, SignatureExpired
+from django.conf import settings
+from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth import login as auth_login, logout as auth_logout
@@ -12,16 +12,18 @@ from django.contrib.auth.forms import AuthenticationForm
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.csrf import csrf_exempt
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from .forms import MetaCredentialForm, PublishingTargetForm
 from .models import AIMediaInsight, MediaAsset, MetaCredential, MetaCredentialEvent, PublishingTarget
 from .services.ai import AIServiceError, ai_is_configured, get_or_generate_media_insight
+from .services.cache import PUBLIC_MEDIA_SALT
 from .services.credential_lifecycle import archive_credential_from_request, record_credential_event, restore_credential_from_request
-from .services.drive import download_drive_file, get_drive_file_metadata
+from .services.drive import DriveConfigError, download_drive_file, get_drive_file_metadata, validate_target_drive_folder
 from .services.health import build_target_health
 from .services.media_transform import build_instagram_ready_image
 from .services.meta import MetaAPIError, sync_credential_accounts
-from .services.publishing import PublishingError, publish_due_targets, publish_target_now
+from .services.publishing import PublishingError, cancel_removed_slots, publish_due_targets, queue_manual_publish
 from .services.proxy import unsign_media_token
 from .services.telegram import send_daily_report
 
@@ -35,17 +37,6 @@ def _sync_status_message(prefix: str, result: dict[str, int]) -> str:
     )
 
 
-def _run_test_post_async(target_id: int) -> None:
-    close_old_connections()
-    try:
-        target = PublishingTarget.objects.select_related("facebook_account", "instagram_account", "credential").get(pk=target_id)
-        publish_target_now(target)
-    except Exception as exc:
-        PublishingTarget.objects.filter(pk=target_id).update(last_status="failed", last_error=str(exc))
-    finally:
-        close_old_connections()
-
-
 @require_http_methods(["GET", "POST"])
 def login_view(request):
     if request.method == "POST":
@@ -53,7 +44,9 @@ def login_view(request):
         if form.is_valid():
             auth_login(request, form.get_user())
             next_url = request.POST.get("next") or request.GET.get("next")
-            return redirect(next_url) if next_url else redirect("scheduler:dashboard")
+            if url_has_allowed_host_and_scheme(next_url, {request.get_host()}, require_https=request.is_secure()):
+                return redirect(next_url)
+            return redirect("scheduler:dashboard")
         return render(request, "scheduler/login.html", {"form": form, "next": request.GET.get("next", "")})
 
     if request.user.is_authenticated:
@@ -191,11 +184,12 @@ def target_detail(request, pk):
     if request.method == "POST":
         action = request.POST.get("action", "save")
         if action == "test_post":
-            target.last_status = "running"
-            target.last_error = ""
-            target.save(update_fields=["last_status", "last_error", "updated_at"])
-            threading.Thread(target=_run_test_post_async, args=(target.pk,), daemon=True).start()
-            messages.success(request, "Test post started in background. Page ko refresh karke latest status/logs dekh sakte ho.")
+            try:
+                queue_manual_publish(target)
+            except PublishingError as exc:
+                messages.error(request, str(exc))
+            else:
+                messages.success(request, "Post queued. The scheduler will publish it to the linked accounts. Refresh to check progress.")
             return redirect("scheduler:target_detail", pk=target.pk)
         if action == "generate_ai_insight":
             try:
@@ -218,8 +212,13 @@ def target_detail(request, pk):
                 messages.error(request, f"AI caption apply failed: {exc}")
             return redirect("scheduler:target_detail", pk=target.pk)
         form = PublishingTargetForm(request.POST, instance=target)
+        old_slots = (target.posts_per_day, target.posting_times, target.posting_window_start, target.posting_window_end)
         if form.is_valid():
-            form.save()
+            with transaction.atomic():
+                target = form.save()
+                new_slots = (target.posts_per_day, target.posting_times, target.posting_window_start, target.posting_window_end)
+                if old_slots != new_slots:
+                    cancel_removed_slots(target)
             messages.success(request, "Publishing target updated.")
             return redirect("scheduler:target_detail", pk=target.pk)
     else:
@@ -235,6 +234,8 @@ def target_detail(request, pk):
         "ai_is_configured": ai_is_configured(),
         "latest_ai_insight": latest_ai_insight,
         "latest_ai_meta": ai_meta,
+        "posting_timezone": settings.TIME_ZONE,
+        "latest_manual_run": target.scheduled_runs.filter(is_manual=True).order_by("-scheduled_for").first(),
     }
     return render(request, "scheduler/target_detail.html", context)
 
@@ -249,6 +250,10 @@ def media_proxy(request, token, filename):
     target = get_object_or_404(PublishingTarget, pk=payload["target_id"])
     if not target.is_active:
         return HttpResponse("Target inactive.", status=404)
+    try:
+        validate_target_drive_folder(target)
+    except DriveConfigError:
+        return HttpResponse(status=404)
 
     metadata = get_drive_file_metadata(payload["file_id"])
     variant = request.GET.get("variant", "")
@@ -278,7 +283,21 @@ def media_proxy(request, token, filename):
 
 @require_http_methods(["GET", "HEAD"])
 def public_media(request, public_key, filename):
-    asset = get_object_or_404(MediaAsset, public_key=public_key, status=MediaAsset.STATUS_READY)
+    if settings.PUBLIC_MEDIA_REQUIRE_SIGNATURE:
+        try:
+            signed_key = TimestampSigner(salt=PUBLIC_MEDIA_SALT).unsign(
+                request.GET.get("signature", ""), max_age=settings.PUBLIC_MEDIA_URL_MAX_AGE_SECONDS
+            )
+        except BadSignature:
+            return HttpResponse("Media link is invalid or expired.", status=404)
+        if signed_key != str(public_key):
+            return HttpResponse("Media link is invalid or expired.", status=404)
+    asset = get_object_or_404(MediaAsset.objects.select_related("target"), public_key=public_key, status=MediaAsset.STATUS_READY)
+    if settings.GOOGLE_DRIVE_OWNER_FOLDERS:
+        try:
+            validate_target_drive_folder(asset.target)
+        except DriveConfigError:
+            return HttpResponse(status=404)
     path = Path(asset.local_path)
     if not path.exists():
         return HttpResponse("Cached media file missing.", status=404)
