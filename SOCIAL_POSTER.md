@@ -1,5 +1,10 @@
 # Social Poster
 
+## UI refresh preview
+
+- Shared interface styles for the dashboard, target settings and sign-in. Active schedule search runs in the browser. Profile timings, credentials, account actions and recent logs remain accessible.
+- Existing Django forms, scheduler, publishing and database migration paths are retained. This branch is for preview and review before a VPS rollout.
+
 ## 2026-12-15 local rollout
 
 - Dashboard par next posting time, queue state aur retry status clearer hain. Target settings mein Drive folder link, schedule time zone aur latest manual-post status dikhte hain. **Queue a live post** real post request store karta hai. Scheduler us request ko pick karta hai.

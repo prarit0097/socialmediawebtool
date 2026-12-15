@@ -1,24 +1,43 @@
 {% extends "scheduler/base.html" %}
 
+{% block title %}Dashboard · Social Poster{% endblock %}
+
 {% block content %}
-<section class="card" style="margin-bottom: 20px;">
+<div class="stack page-stack">
+    <header class="page-intro">
+        <div>
+            <h1>Publishing dashboard</h1>
+            <p>Manage your posting schedule and connected Facebook and Instagram accounts.</p>
+        </div>
+    </header>
+    <nav class="metric-grid" aria-label="Publishing overview">
+        <a class="metric" href="#posting-queue"><strong>{{ active_scheduled_targets|length }}</strong><span>Active schedules</span></a>
+        <a class="metric" href="#accounts"><strong>{{ connected_targets|length }}</strong><span>Connected pairs</span></a>
+        <a class="metric" href="#unconnected-accounts"><strong>{{ unconnected_targets|length }}</strong><span>Unconnected accounts</span></a>
+    </nav>
+<section class="card stack" id="posting-queue">
     <div class="section-title">
         <h2>Scheduled posting</h2>
         <span class="badge connected">{{ active_scheduled_targets|length }} active</span>
     </div>
-    <div class="row-list">
+    {% if active_scheduled_targets %}
+        <div class="form-field queue-filter" id="queue-filter" hidden>
+            <label for="queue-search">Find a scheduled profile</label>
+            <input type="search" id="queue-search" placeholder="Search by profile name">
+        </div>
+    {% endif %}
+    <div class="row-list queue-grid" id="scheduled-profiles">
         {% for item in active_scheduled_targets %}
             <a class="target-row" href="{% url 'scheduler:target_detail' item.target.pk %}">
-                <strong>{{ item.target.display_name }}</strong>
+                <div class="target-title"><strong>{{ item.target.display_name }}</strong><span class="badge {{ item.health.overall }}">{{ item.health.overall }}</span></div>
                 <div class="target-meta">
                     {% if item.target.facebook_account %}<span>FB: {{ item.target.facebook_account.display_name }}</span>{% endif %}
                     {% if item.target.instagram_account %}<span>IG: {{ item.target.instagram_account.display_name }}</span>{% endif %}
                     <span>Token: {{ item.target.credential.label }}</span>
                     <span>Posts/day: {{ item.target.posts_per_day }}</span>
-                    <span class="badge {{ item.health.overall }}">{{ item.health.overall }}</span>
                 </div>
                 <div class="target-meta">
-                    {% if item.health.next_upcoming_slot %}<span>Next post {{ item.health.next_upcoming_slot|date:"d M, g:i A T" }}</span>{% endif %}
+                    {% if item.health.next_upcoming_slot %}<span class="next-post">Next post {{ item.health.next_upcoming_slot|date:"d M, g:i A T" }}</span>{% endif %}
                     <span>{{ item.health.media_count }} media files</span>
                 </div>
                 <div class="target-meta">
@@ -29,29 +48,106 @@
                 </div>
             </a>
         {% empty %}
-            <p class="muted">Add a Meta token, open a synced profile, then link its Google Drive folder and choose posting times.</p>
+            <p class="empty-state">Add a Meta token, open a synced profile, then link its Google Drive folder and choose posting times.</p>
         {% endfor %}
     </div>
+    <p class="empty-state" id="queue-no-results" role="status" hidden>No scheduled profiles match this search.</p>
 </section>
 <div class="grid">
-    <div class="stack">
-        <section class="card">
+    <div class="stack" id="accounts">
+        <section class="card stack">
+            <div class="section-title">
+                <h2>Connected Facebook + Instagram</h2>
+                <span class="badge connected">{{ connected_targets|length }} rows</span>
+            </div>
+            <div class="row-list">
+                {% for item in connected_targets %}
+                    <a class="target-row" href="{% url 'scheduler:target_detail' item.target.pk %}">
+                        <strong>{{ item.target.display_name }}</strong>
+                        <div class="target-meta">
+                            <span>FB: {{ item.target.facebook_account.display_name }}</span>
+                            <span>IG: {{ item.target.instagram_account.display_name }}</span>
+                            <span>Token: {{ item.target.credential.label }}</span>
+                            <span>Posts/day: {{ item.target.posts_per_day }}</span>
+                            <span>Status: {{ item.target.last_status|default:"idle" }}</span>
+                            <span class="badge {{ item.health.overall }}">{{ item.health.overall }}</span>
+                        </div>
+                        <div class="target-meta">
+                            <span>Drive: {{ item.target.drive_folder_id|default:"not set" }}</span>
+                            <span>Files: {{ item.health.file_count }}</span>
+                            <span>Media: {{ item.health.media_count }}</span>
+                            <span>Cached: {{ item.health.cached_asset_count }}</span>
+                        </div>
+                        <div class="target-meta">
+                            {% if item.health.current_file %}<span>Current: {{ item.health.current_file.name }}</span>{% endif %}
+                            {% if item.health.pending_platforms %}<span>Pending: {{ item.health.pending_platforms|join:", " }}</span>{% endif %}
+                            {% if item.health.backoff_messages %}<span>Backoff active</span>{% endif %}
+                            {% if item.health.content_exhausted %}<span>Content exhausted</span>{% endif %}
+                        </div>
+                    </a>
+                {% empty %}
+                    <p class="empty-state">No connected Facebook and Instagram pairs have synced yet.</p>
+                {% endfor %}
+            </div>
+        </section>
+        <section class="card stack" id="unconnected-accounts">
+            <div class="section-title">
+                <h2>Unconnected Accounts</h2>
+                <span class="badge solo">{{ unconnected_targets|length }} rows</span>
+            </div>
+            <div class="row-list">
+                {% for item in unconnected_targets %}
+                    <a class="target-row" href="{% url 'scheduler:target_detail' item.target.pk %}">
+                        <strong>{{ item.target.display_name }}</strong>
+                        <div class="target-meta">
+                            {% if item.target.facebook_account %}<span>FB only</span>{% endif %}
+                            {% if item.target.instagram_account %}<span>IG only</span>{% endif %}
+                            <span>Token: {{ item.target.credential.label }}</span>
+                            <span>Posts/day: {{ item.target.posts_per_day }}</span>
+                            <span>Status: {{ item.target.last_status|default:"idle" }}</span>
+                            <span class="badge {{ item.health.overall }}">{{ item.health.overall }}</span>
+                        </div>
+                        <div class="target-meta">
+                            <span>Drive: {{ item.target.drive_folder_id|default:"not set" }}</span>
+                            <span>Files: {{ item.health.file_count }}</span>
+                            <span>Media: {{ item.health.media_count }}</span>
+                            <span>Cached: {{ item.health.cached_asset_count }}</span>
+                        </div>
+                        <div class="target-meta">
+                            {% if item.health.current_file %}<span>Current: {{ item.health.current_file.name }}</span>{% endif %}
+                            {% if item.health.pending_platforms %}<span>Pending: {{ item.health.pending_platforms|join:", " }}</span>{% endif %}
+                            {% if item.health.backoff_messages %}<span>Backoff active</span>{% endif %}
+                            {% if item.health.content_exhausted %}<span>Content exhausted</span>{% endif %}
+                        </div>
+                    </a>
+                {% empty %}
+                    <p class="empty-state">No unconnected accounts to show.</p>
+                {% endfor %}
+            </div>
+        </section>
+    </div>
+    <aside class="stack" id="credentials" aria-label="Meta credentials and tools">
+        <section class="card stack">
             <h2>Add Meta Token</h2>
             <form method="post">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="add_token">
-                {{ form.label.label_tag }}
-                {{ form.label }}
-                {{ form.label.errors }}
-                {{ form.access_token.label_tag }}
-                {{ form.access_token }}
-                {{ form.access_token.errors }}
+                <div class="form-field">
+                    {{ form.label.label_tag }}
+                    {{ form.label }}
+                    {{ form.label.errors }}
+                </div>
+                <div class="form-field">
+                    {{ form.access_token.label_tag }}
+                    {{ form.access_token }}
+                    {{ form.access_token.errors }}
+                </div>
                 <button type="submit">Save token and sync</button>
             </form>
         </section>
         {% if user.is_superuser %}
-        <section class="card">
-            <h3>Quick Actions</h3>
+        <section class="card stack">
+            <h2>Quick Actions</h2>
             <div class="actions">
                 <form method="post">
                     {% csrf_token %}
@@ -67,8 +163,8 @@
             <p class="muted">Google Drive folder ko configured service account email ke saath share karein, phir folder URL ya ID row level par set karein.</p>
         </section>
         {% endif %}
-        <section class="card">
-            <h3>Credentials</h3>
+        <section class="card stack">
+            <h2>Credentials</h2>
             <div class="row-list">
                 {% for credential in credentials %}
                     <div class="target-row">
@@ -109,82 +205,37 @@
                         {% endif %}
                     </div>
                 {% empty %}
-                    <p class="muted">Abhi koi Meta token configured nahi hai.</p>
+                    <p class="empty-state">No Meta tokens have been added yet.</p>
                 {% endfor %}
             </div>
         </section>
-    </div>
-    <div class="stack">
-        <section class="card">
-            <div class="section-title">
-                <h2>Connected Facebook + Instagram</h2>
-                <span class="badge connected">{{ connected_targets|length }} rows</span>
-            </div>
-            <div class="row-list">
-                {% for item in connected_targets %}
-                    <a class="target-row" href="{% url 'scheduler:target_detail' item.target.pk %}">
-                        <strong>{{ item.target.display_name }}</strong>
-                        <div class="target-meta">
-                            <span>FB: {{ item.target.facebook_account.display_name }}</span>
-                            <span>IG: {{ item.target.instagram_account.display_name }}</span>
-                            <span>Token: {{ item.target.credential.label }}</span>
-                            <span>Posts/day: {{ item.target.posts_per_day }}</span>
-                            <span>Status: {{ item.target.last_status|default:"idle" }}</span>
-                            <span class="badge {{ item.health.overall }}">{{ item.health.overall }}</span>
-                        </div>
-                        <div class="target-meta">
-                            <span>Drive: {{ item.target.drive_folder_id|default:"not set" }}</span>
-                            <span>Files: {{ item.health.file_count }}</span>
-                            <span>Media: {{ item.health.media_count }}</span>
-                            <span>Cached: {{ item.health.cached_asset_count }}</span>
-                        </div>
-                        <div class="target-meta">
-                            {% if item.health.current_file %}<span>Current: {{ item.health.current_file.name }}</span>{% endif %}
-                            {% if item.health.pending_platforms %}<span>Pending: {{ item.health.pending_platforms|join:", " }}</span>{% endif %}
-                            {% if item.health.backoff_messages %}<span>Backoff active</span>{% endif %}
-                            {% if item.health.content_exhausted %}<span>Content exhausted</span>{% endif %}
-                        </div>
-                    </a>
-                {% empty %}
-                    <p class="muted">Koi connected FB + IG pair abhi sync nahi hua.</p>
-                {% endfor %}
-            </div>
-        </section>
-        <section class="card">
-            <div class="section-title">
-                <h2>Unconnected Accounts</h2>
-                <span class="badge solo">{{ unconnected_targets|length }} rows</span>
-            </div>
-            <div class="row-list">
-                {% for item in unconnected_targets %}
-                    <a class="target-row" href="{% url 'scheduler:target_detail' item.target.pk %}">
-                        <strong>{{ item.target.display_name }}</strong>
-                        <div class="target-meta">
-                            {% if item.target.facebook_account %}<span>FB only</span>{% endif %}
-                            {% if item.target.instagram_account %}<span>IG only</span>{% endif %}
-                            <span>Token: {{ item.target.credential.label }}</span>
-                            <span>Posts/day: {{ item.target.posts_per_day }}</span>
-                            <span>Status: {{ item.target.last_status|default:"idle" }}</span>
-                            <span class="badge {{ item.health.overall }}">{{ item.health.overall }}</span>
-                        </div>
-                        <div class="target-meta">
-                            <span>Drive: {{ item.target.drive_folder_id|default:"not set" }}</span>
-                            <span>Files: {{ item.health.file_count }}</span>
-                            <span>Media: {{ item.health.media_count }}</span>
-                            <span>Cached: {{ item.health.cached_asset_count }}</span>
-                        </div>
-                        <div class="target-meta">
-                            {% if item.health.current_file %}<span>Current: {{ item.health.current_file.name }}</span>{% endif %}
-                            {% if item.health.pending_platforms %}<span>Pending: {{ item.health.pending_platforms|join:", " }}</span>{% endif %}
-                            {% if item.health.backoff_messages %}<span>Backoff active</span>{% endif %}
-                            {% if item.health.content_exhausted %}<span>Content exhausted</span>{% endif %}
-                        </div>
-                    </a>
-                {% empty %}
-                    <p class="muted">Sab synced assets paired dikh rahe hain ya abhi koi asset available nahi hai.</p>
-                {% endfor %}
-            </div>
-        </section>
-    </div>
+    </aside>
 </div>
+</div>
+<script>
+(() => {
+    const filter = document.getElementById("queue-filter");
+    const search = document.getElementById("queue-search");
+    const list = document.getElementById("scheduled-profiles");
+    const empty = document.getElementById("queue-no-results");
+    if (!filter || !search || !list || !empty) return;
+
+    const profiles = Array.from(list.querySelectorAll(".target-row"), row => ({
+        row,
+        name: row.querySelector("strong").textContent.trim().toLocaleLowerCase(),
+    }));
+    filter.hidden = false;
+    function updateProfiles() {
+        const query = search.value.trim().toLocaleLowerCase();
+        let visible = 0;
+        for (const profile of profiles) {
+            profile.row.hidden = !profile.name.includes(query);
+            if (!profile.row.hidden) visible += 1;
+        }
+        empty.hidden = visible > 0;
+    }
+    search.addEventListener("input", updateProfiles);
+    updateProfiles();
+})();
+</script>
 {% endblock %}

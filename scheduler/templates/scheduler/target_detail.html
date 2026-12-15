@@ -1,21 +1,32 @@
 {% extends "scheduler/base.html" %}
 
-{% block content %}
-<section class="card" style="max-width: 900px;">
-    <div class="section-title">
-        <h2>{{ target.display_name }}</h2>
-        <a class="badge" href="{% url 'scheduler:dashboard' %}">Back to dashboard</a>
-    </div>
-    <p class="muted">
-        {% if target.facebook_account %}Facebook: {{ target.facebook_account.display_name }}{% endif %}
-        {% if target.instagram_account %} | Instagram: {{ target.instagram_account.display_name }}{% endif %}
-    </p>
-    <p class="muted">Service account email to share on Google Drive: <strong>{{ app_settings.google_service_account_email|default:"Set GOOGLE_SERVICE_ACCOUNT_EMAIL in env" }}</strong></p>
+{% block title %}{{ target.display_name }} · Social Poster{% endblock %}
 
-    <div class="health-grid" style="margin-bottom: 16px;">
+{% block content %}
+<div class="stack page-stack">
+    <header class="page-intro">
+        <div>
+            <a class="page-link" href="{% url 'scheduler:dashboard' %}">Back to dashboard</a>
+            <h1>{{ target.display_name }}</h1>
+            <p>
+                {% if target.facebook_account %}Facebook: {{ target.facebook_account.display_name }}{% endif %}
+                {% if target.facebook_account and target.instagram_account %} · {% endif %}
+                {% if target.instagram_account %}Instagram: {{ target.instagram_account.display_name }}{% endif %}
+            </p>
+        </div>
+        {% if target.is_active and target.credential.is_active %}
+            <span class="badge ready">Active</span>
+        {% else %}
+            <span class="badge warning">Paused</span>
+        {% endif %}
+    </header>
+
+    <section class="stack" aria-labelledby="publishing-status">
+        <h2 id="publishing-status">Publishing status</h2>
+    <div class="health-grid">
         <div class="health-tile">
             <strong>Health</strong>
-            <div class="target-meta" style="margin-top: 8px;">
+            <div class="target-meta">
                 <span class="badge {{ health.overall }}">{{ health.overall }}</span>
                 <span>Files: {{ health.file_count }}</span>
                 <span>Media: {{ health.media_count }}</span>
@@ -24,23 +35,23 @@
         </div>
         <div class="health-tile">
             <strong>Caption</strong>
-            <div class="target-meta" style="margin-top: 8px;">
+            <div class="target-meta">
                 <span>{% if target.ai_enabled and target.ai_auto_caption_enabled %}AI caption with fallback{% elif target.default_caption %}Using saved caption{% elif health.caption_found %}Using caption.txt in Drive{% else %}No caption configured{% endif %}</span>
             </div>
         </div>
         <div class="health-tile">
             <strong>Last Status</strong>
-            <div class="target-meta" style="margin-top: 8px;">
+            <div class="target-meta">
                 <span>{{ target.last_status|default:"idle" }}</span>
                 {% if target.last_posted_at %}<span>{{ target.last_posted_at }}</span>{% endif %}
             </div>
         </div>
     </div>
 
-    <div class="health-grid" style="margin-bottom: 16px;">
+    <div class="health-grid">
         <div class="health-tile">
             <strong>Queue</strong>
-            <div class="target-meta" style="margin-top: 8px;">
+            <div class="target-meta">
                 {% if health.current_file %}<span>Current: {{ health.current_file.name }}</span>{% endif %}
                 {% if health.pending_platforms %}<span>Pending: {{ health.pending_platforms|join:", " }}</span>{% endif %}
                 {% if health.content_exhausted %}<span>Content exhausted</span>{% endif %}
@@ -48,34 +59,38 @@
         </div>
         <div class="health-tile">
             <strong>Retry status</strong>
-            <div class="target-meta" style="margin-top: 8px;">
+            <div class="target-meta">
                 {% if health.backoff_messages %}<span>Waiting to retry</span>{% else %}<span>No retry delay</span>{% endif %}
             </div>
         </div>
-        <div class="health-tile">
+        <div class="health-tile highlight">
             <strong>Next scheduled post</strong>
-            <div class="target-meta" style="margin-top: 8px;">
+            <div class="target-meta">
                 {% if target.is_active and target.credential.is_active and health.next_upcoming_slot %}<span>{{ health.next_upcoming_slot|date:"d M, g:i A T" }}</span>{% else %}<span>None scheduled</span>{% endif %}
             </div>
         </div>
     </div>
 
+    </section>
+
     {% if health.issues %}
-        <div class="card" style="padding: 14px; margin-bottom: 16px;">
-            <h3 style="margin-bottom: 8px;">Issues</h3>
+        <section class="notice warning stack" aria-labelledby="publishing-issues">
+            <h2 id="publishing-issues">Issues</h2>
             <ul class="issue-list">
                 {% for issue in health.issues %}
                     <li>{{ issue }}</li>
                 {% endfor %}
             </ul>
-        </div>
+        </section>
     {% endif %}
 
-    <div class="actions" style="margin-bottom: 16px;">
+    <section class="card stack" aria-labelledby="publishing-actions">
+        <h2 id="publishing-actions">Posting and caption actions</h2>
+        <div class="actions">
         <form method="post" onsubmit="return confirm('Queue a real post to the linked Facebook or Instagram accounts?');">
             {% csrf_token %}
             <input type="hidden" name="action" value="test_post">
-            <button class="ghost" type="submit" {% if not target.is_active or not target.credential.is_active or not target.drive_folder_id %}disabled{% endif %}>Queue a live post</button>
+            <button type="submit" {% if not target.is_active or not target.credential.is_active or not target.drive_folder_id %}disabled{% endif %}>Queue a live post</button>
         </form>
         <form method="post">
             {% csrf_token %}
@@ -89,15 +104,19 @@
         </form>
     </div>
     {% if latest_manual_run %}
-        <p class="muted" role="status">Last manual post · {{ latest_manual_run.get_status_display }}{% if latest_manual_run.next_retry_at %} · Retry after {{ latest_manual_run.next_retry_at|date:"d M, g:i A T" }}{% endif %}{% if latest_manual_run.last_error %} · {{ latest_manual_run.last_error }}{% endif %}</p>
+        <p class="notice" role="status">Last manual post · {{ latest_manual_run.get_status_display }}{% if latest_manual_run.next_retry_at %} · Retry after {{ latest_manual_run.next_retry_at|date:"d M, g:i A T" }}{% endif %}{% if latest_manual_run.last_error %} · {{ latest_manual_run.last_error }}{% endif %}</p>
     {% endif %}
+    </section>
 
+    <div class="detail-grid">
+    <section class="card stack" aria-labelledby="publishing-settings">
+    <h2 id="publishing-settings">Publishing settings</h2>
     <form method="post">
         {% csrf_token %}
         <input type="hidden" name="action" value="save">
         {% if form.non_field_errors %}
-            <div class="card" style="padding: 14px; margin-bottom: 16px;">
-                <h3 style="margin-bottom: 8px;">Please fix these issues</h3>
+            <div class="notice error stack" role="alert">
+                <h3>Check these fields</h3>
                 <ul class="issue-list">
                     {% for error in form.non_field_errors %}
                         <li>{{ error }}</li>
@@ -105,58 +124,87 @@
                 </ul>
             </div>
         {% endif %}
-        <label for="{{ form.drive_folder_url.id_for_label }}">Google Drive folder link</label>
-        {{ form.drive_folder_url }}
-        {{ form.drive_folder_url.errors }}
-        {{ form.drive_folder_id.errors }}
-        {{ form.posts_per_day.label_tag }}
-        {{ form.posts_per_day }}
-        {{ form.posting_times_json }}
-        <div class="card" style="padding: 14px;">
-            <h3 style="margin-bottom: 8px;">Posting Times</h3>
-            <p class="muted" style="margin-top: 0;">Choose one time for each daily post. Times use {{ posting_timezone }}.</p>
-            <div id="posting-times-list" class="stack"></div>
-        </div>
-        <details>
-            <summary>Advanced schedule settings</summary>
-            {{ form.drive_folder_id.label_tag }}
-            {{ form.drive_folder_id }}
-            {{ form.posting_window_start.label_tag }}
-            {{ form.posting_window_start }}
-            {{ form.posting_window_start.errors }}
-            {{ form.posting_window_end.label_tag }}
-            {{ form.posting_window_end }}
-            {{ form.posting_window_end.errors }}
-        </details>
-        {{ form.default_caption.label_tag }}
-        {{ form.default_caption }}
-        <div class="card" style="padding: 14px;">
-            <h3 style="margin-bottom: 8px;">AI Settings</h3>
-            <p class="muted" style="margin-top: 0;">
-                {% if ai_is_configured %}
-                    AI API configured. Yahan se auto captions, hashtags, translation, duplicate warning aur smart suggestions control kar sakte ho.
-                {% else %}
-                    AI API key configured nahi hai. `.env` me `AI_API_KEY` aur optional `AI_MODEL` set karoge to ye features kaam karenge.
-                {% endif %}
-            </p>
-            {{ form.ai_enabled.label_tag }}
-            {{ form.ai_enabled }}
-            {{ form.ai_auto_caption_enabled.label_tag }}
-            {{ form.ai_auto_caption_enabled }}
-            {{ form.ai_language.label_tag }}
-            {{ form.ai_language }}
-            {{ form.ai_tone.label_tag }}
-            {{ form.ai_tone }}
-        </div>
-        {{ form.is_active.label_tag }}
-        {{ form.is_active }}
+        <fieldset class="settings-group stack">
+            <legend>Google Drive</legend>
+            <div class="form-field">
+                <label for="{{ form.drive_folder_url.id_for_label }}">Google Drive folder link</label>
+                {{ form.drive_folder_url }}
+                {{ form.drive_folder_url.errors }}
+                {{ form.drive_folder_id.errors }}
+                <p class="muted">Share the folder with <strong>{{ app_settings.google_service_account_email|default:"the configured service account" }}</strong>.</p>
+            </div>
+        </fieldset>
+        <fieldset class="settings-group stack">
+            <legend>Posting schedule</legend>
+            <div class="form-field">
+                {{ form.posts_per_day.label_tag }}
+                {{ form.posts_per_day }}
+                {{ form.posts_per_day.errors }}
+            </div>
+            {{ form.posting_times_json }}
+            {{ form.posting_times_json.errors }}
+            <p class="muted">Choose one time for each daily post. Times use {{ posting_timezone }}.</p>
+            <div id="posting-times-list" class="slot-list"></div>
+            <details{% if form.posting_window_start.errors or form.posting_window_end.errors or form.drive_folder_id.errors %} open{% endif %}>
+                <summary>Advanced schedule settings</summary>
+                <div class="stack">
+                    <div class="form-field">
+                        {{ form.drive_folder_id.label_tag }}
+                        {{ form.drive_folder_id }}
+                    </div>
+                    <div class="field-row">
+                        <div class="form-field">
+                            {{ form.posting_window_start.label_tag }}
+                            {{ form.posting_window_start }}
+                            {{ form.posting_window_start.errors }}
+                        </div>
+                        <div class="form-field">
+                            {{ form.posting_window_end.label_tag }}
+                            {{ form.posting_window_end }}
+                            {{ form.posting_window_end.errors }}
+                        </div>
+                    </div>
+                </div>
+            </details>
+        </fieldset>
+        <fieldset class="settings-group stack">
+            <legend>Captions and AI</legend>
+            <div class="form-field">
+                {{ form.default_caption.label_tag }}
+                {{ form.default_caption }}
+                {{ form.default_caption.errors }}
+            </div>
+            {% if not ai_is_configured %}
+                <p class="muted">AI features need a configured API key.</p>
+            {% endif %}
+            <div class="check-field">{{ form.ai_enabled }}{{ form.ai_enabled.label_tag }}</div>
+            {{ form.ai_enabled.errors }}
+            <div class="check-field">{{ form.ai_auto_caption_enabled }}{{ form.ai_auto_caption_enabled.label_tag }}</div>
+            {{ form.ai_auto_caption_enabled.errors }}
+            <div class="field-row">
+                <div class="form-field">
+                    {{ form.ai_language.label_tag }}
+                    {{ form.ai_language }}
+                    {{ form.ai_language.errors }}
+                </div>
+                <div class="form-field">
+                    {{ form.ai_tone.label_tag }}
+                    {{ form.ai_tone }}
+                    {{ form.ai_tone.errors }}
+                </div>
+            </div>
+        </fieldset>
+        <div class="check-field">{{ form.is_active }}<label for="{{ form.is_active.id_for_label }}">Enable scheduled posting</label></div>
+        {{ form.is_active.errors }}
         <button type="submit">Save publishing settings</button>
     </form>
+    </section>
 
-    <div class="card" style="padding: 14px; margin-top: 16px;">
-        <h3 style="margin-bottom: 8px;">AI Workspace</h3>
+    <div class="stack">
+    <section class="card stack" aria-labelledby="ai-workspace">
+        <h2 id="ai-workspace">AI Workspace</h2>
         {% if latest_ai_insight %}
-            <div class="target-meta" style="margin-bottom: 12px;">
+            <div class="target-meta">
                 <span>Last media: {{ latest_ai_insight.drive_file_name }}</span>
                 <span>Category: {{ latest_ai_insight.primary_category|default:"-" }}</span>
                 <span>Duplicate risk: {{ latest_ai_insight.duplicate_risk|default:"-" }}</span>
@@ -167,7 +215,7 @@
                     <span>Resolved: {{ latest_ai_meta.resolved_model }}</span>
                 {% endif %}
             </div>
-            <div class="stack">
+            <div class="insight-grid">
                 <div><strong>Primary Caption</strong><br>{{ latest_ai_insight.primary_caption|linebreaksbr }}</div>
                 <div><strong>Hashtags</strong><br>{% if latest_ai_insight.hashtags %}{{ latest_ai_insight.hashtags|join:" " }}{% else %}-{% endif %}</div>
                 <div><strong>Rewrites</strong><br>Short: {{ latest_ai_insight.short_caption|default:"-" }}<br>Long: {{ latest_ai_insight.long_caption|default:"-" }}</div>
@@ -179,21 +227,27 @@
                 <div><strong>AI Report Summary</strong><br>{{ latest_ai_insight.report_summary|default:"-" }}</div>
             </div>
         {% else %}
-            <p class="muted">Abhi koi AI insight generated nahi hui. `Generate AI Insight` button use karo.</p>
+            <p class="empty-state">No insight yet. Use Generate AI Insight to review your next media file.</p>
         {% endif %}
-    </div>
+    </section>
 
-    <div class="card" style="padding: 14px; margin-top: 16px;">
-        <h3 style="margin-bottom: 8px;">Recent Logs</h3>
+    <section class="card stack" aria-labelledby="recent-logs">
+        <h2 id="recent-logs">Recent Logs</h2>
         <ul class="log-list">
             {% for log in health.latest_logs %}
-                <li>{{ log.platform }} | {{ log.status }} | {{ log.drive_file_name|default:"-" }} | {{ log.message|truncatechars:320 }}</li>
+                <li>
+                    <div class="target-title"><strong>{{ log.platform|title }}</strong><span class="badge {{ log.status }}">{{ log.status|title }}</span></div>
+                    <p>{{ log.drive_file_name|default:"—" }}</p>
+                    {% if log.message %}<p>{{ log.message|truncatechars:320 }}</p>{% endif %}
+                </li>
             {% empty %}
                 <li>No post logs yet.</li>
             {% endfor %}
         </ul>
+    </section>
     </div>
-</section>
+    </div>
+</div>
 <script>
 (() => {
     const postsPerDayInput = document.getElementById("id_posts_per_day");
@@ -233,7 +287,7 @@
         list.innerHTML = "";
         for (let index = 0; index < count; index += 1) {
             const wrapper = document.createElement("div");
-            wrapper.className = "stack";
+            wrapper.className = "slot-row";
 
             const label = document.createElement("label");
             label.textContent = `Post ${index + 1} time`;
@@ -255,6 +309,7 @@
             removeButton.type = "button";
             removeButton.className = "danger slot-delete";
             removeButton.textContent = "Delete";
+            removeButton.setAttribute("aria-label", `Delete post ${index + 1} time`);
             removeButton.disabled = count <= 1;
             removeButton.addEventListener("click", () => removeSlot(index));
 
