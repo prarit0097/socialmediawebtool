@@ -4,6 +4,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.management import call_command
+from django.db import connection
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -52,6 +53,20 @@ class WorkspaceControlTests(TestCase):
 
     def sign_in(self, email="OPERATOR@example.com"):
         return self.client.post(self.login, {"email": email, "password": self.password})
+
+    def test_setup_does_not_open_transaction_while_waiting_for_password(self):
+        transaction_depth = len(connection.atomic_blocks)
+        email = "other-operator@example.com"
+
+        def enter_password(prompt):
+            self.assertEqual(len(connection.atomic_blocks), transaction_depth)
+            return self.password
+
+        with patch("scheduler.management.commands.grant_control_access.getpass", side_effect=enter_password):
+            call_command("grant_control_access", email, create_user="new-control-operator", verbosity=0)
+        account = get_user_model().objects.get(email=email)
+        self.assertTrue(account.check_password(self.password))
+        self.assertTrue(account.groups.filter(name=CONTROL_GROUP).exists())
 
     def test_regular_superuser_session_and_unapproved_email_cannot_enter(self):
         self.admin.groups.add(self.operator.groups.get(name=CONTROL_GROUP))
