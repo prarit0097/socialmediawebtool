@@ -1,0 +1,49 @@
+:root {
+    --bg: #f2f6f3;
+    --panel: #fffefa;
+    --ink: #182d2a;
+    --accent: #235d50;
+    --accent-2: #14654e;
+    --border: #d9e4df;
+    --muted: #4c625c;
+}
+body {
+    background: radial-gradient(ellipse at top right, #e3efe7, transparent 35rem), var(--bg);
+    font: 1rem/1.5 "Segoe UI", system-ui, sans-serif;
+}
+.shell { width: min(100% - 2rem, 76rem); padding-inline: 0; }
+.logout-area { position: static; display: flex; justify-content: end; margin-bottom: .8rem; }
+.logout-user, .logout-button { background: var(--panel); box-shadow: none; }
+.control-breadcrumb {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4rem .65rem;
+    margin-bottom: 1.1rem;
+    color: #e0f2e9;
+    background: linear-gradient(115deg, #143832 20%, #24564b 100%);
+    border-radius: 1rem;
+    padding: .85rem 1.15rem;
+    font-size: .92rem;
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+.control-breadcrumb a { text-decoration: underline; text-underline-offset: .2em; }
+.control-breadcrumb [aria-current] { color: #fffefa; }
+.card { background: var(--panel); border-radius: 1rem; box-shadow: 0 12px 30px -24px #14383280; }
+.badge:not(.connected) { border-color: #a5b8af; }
+a.badge { min-height: 2.5rem; }
+a.badge:hover, .target-row:hover { background: #eef6f1; }
+a.badge, button { font-family: inherit; }
+:focus-visible { outline: 3px solid #a04c24; outline-offset: 3px; }
+@media (prefers-reduced-motion: no-preference) {
+    .control-breadcrumb { animation: reveal-control-nav 260ms ease-out; }
+    @keyframes reveal-control-nav {
+        from { opacity: .7; transform: translateY(5px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .target-row { transition: none; }
+    .target-row:hover { transform: none; }
+}
