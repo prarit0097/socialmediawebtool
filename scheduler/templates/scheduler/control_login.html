@@ -1,9 +1,9 @@
 {% extends "scheduler/control_base.html" %}
 {% block title %}Sign in to Workspace Control{% endblock %}
 {% block content %}
-<section class="panel panel-pad narrow sign-in">
-    <h1>Workspace Control</h1>
-    <p class="lead">Sign in with your approved email and Social Poster password.</p>
+<section class="panel panel-pad narrow sign-in entrance">
+    <h1>Sign in</h1>
+    <p class="lead">Use your approved email and Social Poster password.</p>
     <form method="post" class="stack section-gap">
         {% csrf_token %}
         {{ form.non_field_errors }}

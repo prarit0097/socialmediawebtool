@@ -143,6 +143,9 @@
             .health-grid { grid-template-columns: 1fr; }
         }
     </style>
+    {% if control_workspace or control_target %}
+        <style>{% include "scheduler/control_detail_theme.css" %}</style>
+    {% endif %}
 </head>
 <body>
     <div class="shell">
@@ -155,10 +158,24 @@
                 >Logout</a>
             </div>
         {% endif %}
-        <div class="hero">
-            <h1>Drive to Meta Scheduler</h1>
-            <p>Meta access token, Facebook pages, Instagram business accounts, Google Drive folder mapping, daily posting cadence, and 9 AM Telegram reporting in one Django panel.</p>
-        </div>
+        {% if control_workspace or control_target %}
+            <nav class="control-breadcrumb" aria-label="Workspace navigation">
+                <a href="{% url 'scheduler:control_home' %}">Workspace Control</a>
+                <span aria-hidden="true">/</span>
+                {% if control_target %}
+                    <a href="{% url 'scheduler:control_workspace' target.owner_id %}">{{ target.owner.username }}</a>
+                    <span aria-hidden="true">/</span>
+                    <span aria-current="page">{{ target.display_name }}</span>
+                {% else %}
+                    <span aria-current="page">{{ control_workspace.username }}</span>
+                {% endif %}
+            </nav>
+        {% else %}
+            <div class="hero">
+                <h1>Drive to Meta Scheduler</h1>
+                <p>Meta access token, Facebook pages, Instagram business accounts, Google Drive folder mapping, daily posting cadence, and 9 AM Telegram reporting in one Django panel.</p>
+            </div>
+        {% endif %}
         {% if messages %}
             <ul class="messages">
                 {% for message in messages %}

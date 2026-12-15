@@ -9,14 +9,19 @@
 </div>
 {% endblock %}
 {% block content %}
-<h1>Workspace Control</h1>
-<p class="lead">Manage profiles, posting schedules and Meta connections across workspaces.</p>
-<div class="overview">
-    <div class="metric"><span>Workspaces</span><strong>{{ workspaces|length }}</strong></div>
-    <div class="metric"><span>Active profiles</span><strong>{{ active_count }}</strong></div>
-    <div class="metric"><span>One-time posts queued</span><strong>{{ queue_count }}</strong></div>
+<section class="control-intro entrance" aria-labelledby="control-heading">
+    <div class="intro-copy">
+        <h1 id="control-heading">Workspace Control</h1>
+        <p class="lead">Manage publishing across your Facebook and Instagram profiles.</p>
+    </div>
+    <a class="button intro-link" href="#video-queue">View video queue <span aria-hidden="true">&darr;</span></a>
+</section>
+<div class="overview entrance" aria-label="Workspace overview">
+    <a class="metric" href="#workspaces-heading"><span>Workspaces</span><strong>{{ workspaces|length }}</strong></a>
+    <a class="metric" href="#profiles-heading"><span>Active profiles</span><strong>{{ active_count }}</strong></a>
+    <a class="metric" href="#video-queue"><span>One-time posts queued</span><strong>{{ queue_count }}</strong></a>
 </div>
-<div class="layout">
+<div class="layout entrance">
     <section class="panel" aria-labelledby="workspaces-heading">
         <div class="section-head"><h2 id="workspaces-heading">Workspaces</h2></div>
         <ul class="list">
@@ -51,11 +56,11 @@
                 <li class="profile-item">
                     <div>
                         <h3>{{ target.display_name }}</h3>
-                        <p class="identity">
-                            {{ target.owner.username }}
-                            {% if target.facebook_account %} · Facebook {{ target.facebook_account.display_name }}{% endif %}
-                            {% if target.instagram_account %} · Instagram {{ target.instagram_account.display_name }}{% endif %}
-                        </p>
+                        <ul class="profile-channels" aria-label="Workspace and connected accounts">
+                            <li>{{ target.owner.username }}</li>
+                            {% if target.facebook_account %}<li>Facebook <span>{{ target.facebook_account.display_name }}</span></li>{% endif %}
+                            {% if target.instagram_account %}<li>Instagram <span>{{ target.instagram_account.display_name }}</span></li>{% endif %}
+                        </ul>
                         <p class="profile-state">
                             {% if not target.is_active or not target.credential.is_active %}
                                 <span class="status">Paused</span>

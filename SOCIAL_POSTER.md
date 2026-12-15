@@ -2,6 +2,8 @@
 
 ## Workspace Control
 
+- Workspace Control uses a responsive dashboard with quick links to workspace, profile and queue sections. Sign-in, scheduling and admin settings share the same visual style, with short entrance effects that respect reduced-motion preferences.
+
 - Account setup waits for the operator to finish password entry before opening a database transaction. It briefly retries if another process is writing to SQLite.
 
 - Opening Workspace Control, settings or the schedule form only displays data. Changes to settings, publishing, credentials and queue entries require an explicit action submitted with an authenticated, CSRF-protected request. Keep live settings and pending work intact during rollout.
