@@ -1,5 +1,10 @@
 # Social Poster
 
+## Instagram video retry safety
+
+- Three consecutive recognized file-level container failures hold that Instagram video for review. The scheduler can select the next video on a later slot, and the existing Facebook success stays recorded. The threshold uses `SCHEDULER_PARTIAL_MAX_ATTEMPTS`.
+- Existing failed attempts count toward the limit. Account rate limits, token or permission errors and ambiguous network failures retain existing handling. The hold appears as an Instagram skip alongside the prior failure logs. No database migration is required.
+
 ## 2026-12-15 local rollout
 
 - Dashboard par next posting time, queue state aur retry status clearer hain. Target settings mein Drive folder link, schedule time zone aur latest manual-post status dikhte hain. **Queue a live post** real post request store karta hai. Scheduler us request ko pick karta hai.

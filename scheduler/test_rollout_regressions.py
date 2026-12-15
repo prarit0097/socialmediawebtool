@@ -16,7 +16,7 @@ from django.utils import timezone
 from scheduler.models import MetaCredential, PostLog, PublishingTarget, ScheduledPostRun, SocialAccount
 from scheduler.services.meta import _fetch_pages
 from scheduler.services.multipart import MultipartUpload
-from scheduler.services.publishing import PublishUncertain, PublishingError, publish_due_targets, publish_platform
+from scheduler.services.publishing import _is_instagram_file_failure, PublishUncertain, PublishingError, publish_due_targets, publish_platform
 from scheduler.services.telegram import build_daily_report_message
 
 
@@ -178,7 +178,70 @@ class PostingRolloutTests(TestCase):
         self.assertIn("Scheduled slots completed: 0/1", report)
 
 
+    @override_settings(PUBLIC_APP_BASE_URL="https://example.com", SCHEDULER_PARTIAL_MAX_ATTEMPTS=3)
+    def test_historic_instagram_container_failures_hold_only_that_video(self):
+        instagram = self.target.credential.accounts.create(
+            platform="instagram", external_id="ig-video", access_token="test",
+        )
+        self.target.instagram_account = instagram
+        self.target.posting_times = ["23:00"]
+        self.target.save(update_fields=["instagram_account", "posting_times"])
+        slot = timezone.make_aware(datetime.combine(timezone.localdate(), datetime.min.time()).replace(hour=10))
+        stuck = self.target.scheduled_runs.create(
+            scheduled_for=slot, status=ScheduledPostRun.STATUS_BACKOFF, next_retry_at=slot,
+            drive_file_id="blocked", drive_file_name="Blocked.mp4", drive_mime_type="video/mp4",
+        )
+        self.target.post_logs.create(
+            platform="facebook", scheduled_for=slot, drive_file_id="blocked", status=PostLog.STATUS_SUCCESS,
+        )
+        for message in (
+            "Instagram container failed with status ERROR.",
+            "Retrying existing uncertain Instagram container. Meta error details: code=1, subcode=2207085",
+            "Retrying existing uncertain Instagram container. Meta error details: code=1, subcode=2207085",
+        ):
+            self.target.post_logs.create(
+                platform="instagram", scheduled_for=slot, drive_file_id="blocked",
+                status=PostLog.STATUS_FAILED, message=message,
+            )
+        next_slot = slot + timedelta(hours=1)
+        following = self.target.scheduled_runs.create(scheduled_for=next_slot)
+        media = [
+            {"id": "blocked", "name": "Blocked.mp4", "mimeType": "video/mp4", "size": "1024"},
+            {"id": "next", "name": "Next.mp4", "mimeType": "video/mp4", "size": "1024"},
+        ]
+        with patch("scheduler.services.publishing.list_folder_files", return_value=media), patch(
+            "scheduler.services.publishing._publish_to_facebook", return_value="new-fb",
+        ) as facebook, patch("scheduler.services.publishing._publish_to_instagram", return_value="new-ig") as inst:
+            self.assertEqual(publish_due_targets(reference_time=slot)["skipped"], 1)
+            facebook.assert_not_called()
+            inst.assert_not_called()
+            self.assertEqual(publish_due_targets(reference_time=next_slot)["success"], 1)
+            self.assertEqual(facebook.call_args.args[1]["id"], "next")
+            self.assertEqual(inst.call_args.args[1]["id"], "next")
+        stuck.refresh_from_db()
+        following.refresh_from_db()
+        self.assertEqual(stuck.status, ScheduledPostRun.STATUS_SKIPPED)
+        self.assertEqual(following.drive_file_id, "next")
+        self.assertEqual(
+            self.target.post_logs.filter(
+                platform="instagram", drive_file_id="blocked", status=PostLog.STATUS_SKIPPED,
+            ).count(),
+            1,
+        )
+
+
 class IntegrationContractTests(SimpleTestCase):
+    def test_instagram_hold_excludes_account_errors_and_uncertain_writes(self):
+        for message in (
+            "Application request limit reached. Meta error details: code=4, subcode=2207085",
+            "Error validating access token. Meta error details: code=190, subcode=2207085",
+            "Authorization Error while checking the container",
+            "Instagram container publish state is uncertain after timeout",
+            "Instagram action limit subcode=2207051",
+        ):
+            with self.subTest(message=message):
+                self.assertFalse(_is_instagram_file_failure(message))
+
     def test_page_pagination_uses_cursors_and_configured_endpoint(self):
         with patch("scheduler.services.meta._graph_get", side_effect=[
             {"data": [{"id": "first"}], "paging": {"next": "next", "cursors": {"after": "cursor"}}},

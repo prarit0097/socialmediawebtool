@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import os
 from pathlib import Path
+import re
 import time
 import uuid
 
@@ -37,6 +38,10 @@ class PublishingError(Exception):
 
 class PublishUncertain(PublishingError):
     """The server may have accepted the write before the response was lost."""
+
+
+class MediaHeld(PublishingError):
+    """A platform/file has been skipped and is available for review."""
 
 
 FACEBOOK_UNCERTAIN = "Facebook publish unconfirmed"
@@ -145,6 +150,48 @@ def _is_transient_backoff_error(message: str) -> bool:
 def _is_fatal_auth_error(message: str) -> bool:
     text = (message or "").lower()
     return any(marker in text for marker in AUTH_FATAL_MARKERS)
+
+
+def _is_instagram_file_failure(message: str) -> bool:
+    text = message.partition(" | Diagnostics:")[0].lower()
+    if (
+        _is_meta_rate_limit_error(text)
+        or _is_instagram_publish_action_limit(text)
+        or _is_fatal_auth_error(text)
+        or "authorization error" in text
+        or "permission" in text
+        or re.search(r"\bcode\s*[:=]\s*(?:4|10|17|32|190|200|613)\b", text)
+    ):
+        return False
+    return "instagram container failed with status error" in text or bool(
+        re.search(r"\b(?:error_)?subcode\s*[:=]\s*2207085\b", text)
+    )
+
+
+def _hold_repeated_instagram_failure(target, file_obj, scheduled_for, scheduled_run):
+    if not file_obj.get("mimeType", "").startswith("video/"):
+        return
+    attempts = _scheduler_partial_max_attempts()
+    logs = target.post_logs.filter(platform=SocialAccount.INSTAGRAM, drive_file_id=file_obj["id"])
+    latest = list(
+        logs.filter(status=PostLog.STATUS_FAILED).order_by("-created_at", "-pk")
+        .values_list("message", flat=True)[:attempts]
+    )
+    if len(latest) < attempts or not all(_is_instagram_file_failure(message) for message in latest):
+        return
+
+    reason = f"Instagram video held for review after {attempts} consecutive file-level container failures."
+    logs.get_or_create(
+        target=target, platform=SocialAccount.INSTAGRAM, drive_file_id=file_obj["id"],
+        status=PostLog.STATUS_SKIPPED,
+        defaults={
+            "scheduled_for": scheduled_for,
+            "scheduled_run": scheduled_run,
+            "drive_file_name": file_obj.get("name", ""),
+            "message": reason,
+        },
+    )
+    raise MediaHeld(reason)
 
 
 def _is_content_exhausted_error(message: str) -> bool:
@@ -996,6 +1043,8 @@ def _publish_platform_with_lock(
     file_obj: dict,
     scheduled_run: ScheduledPostRun | None = None,
 ) -> None:
+    if platform == SocialAccount.INSTAGRAM:
+        _hold_repeated_instagram_failure(target, file_obj, scheduled_for, scheduled_run)
     if platform == SocialAccount.FACEBOOK and target.post_logs.filter(
         platform=platform, drive_file_id=file_obj["id"], message__startswith=FACEBOOK_UNCERTAIN
     ).exists():
@@ -1042,6 +1091,8 @@ def _publish_platform_with_lock(
         if platform == SocialAccount.FACEBOOK and isinstance(exc, PublishUncertain):
             log.message = f"{FACEBOOK_UNCERTAIN}. Verify the live page before retrying. {log.message}"
         log.save()
+        if platform == SocialAccount.INSTAGRAM and _is_instagram_file_failure(str(exc)):
+            _hold_repeated_instagram_failure(target, file_obj, scheduled_for, scheduled_run)
         raise
 
 def publish_target(target: PublishingTarget, scheduled_for=None, scheduled_run: ScheduledPostRun | None = None) -> None:
@@ -1170,6 +1221,7 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
     backoffs: list[str] = []
     retry_times = []
     published_any = False
+    held_messages = []
 
     for platform in active_platforms:
         if statuses.get(platform) == PostLog.STATUS_SKIPPED:
@@ -1181,6 +1233,9 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
             publish_platform(target, platform, scheduled_for=run.scheduled_for, file_obj=file_obj, scheduled_run=run)
             statuses[platform] = PostLog.STATUS_SUCCESS
             published_any = True
+        except MediaHeld as exc:
+            statuses[platform] = PostLog.STATUS_SKIPPED
+            held_messages.append(str(exc))
         except PublishBackoff as exc:
             statuses[platform] = ScheduledPostRun.STATUS_BACKOFF
             backoffs.append(f"{platform}: {exc}")
@@ -1196,6 +1251,11 @@ def process_scheduled_run(run: ScheduledPostRun, now=None) -> str:
 
     if all(statuses.get(platform) in PLATFORM_TERMINAL_LOG_STATUSES for platform in active_platforms) and not all_success:
         run.status = ScheduledPostRun.STATUS_SKIPPED
+        if held_messages:
+            run.last_error = " | ".join(held_messages)
+            target.last_status = "skipped"
+            target.last_error = run.last_error
+            target.save(update_fields=["last_status", "last_error", "updated_at"])
         outcome = "skipped"
     elif all_success:
         run.status = ScheduledPostRun.STATUS_SUCCESS
