@@ -452,7 +452,7 @@ def ensure_scheduled_runs(target: PublishingTarget, now) -> list[ScheduledPostRu
             run, _ = ScheduledPostRun.objects.get_or_create(target=target, scheduled_for=slot)
         except IntegrityError:
             run = ScheduledPostRun.objects.get(target=target, scheduled_for=slot)
-        if run.status == ScheduledPostRun.STATUS_CANCELED:
+        if run.status == ScheduledPostRun.STATUS_CANCELED and not run.is_control_scheduled:
             ScheduledPostRun.objects.filter(pk=run.pk, status=ScheduledPostRun.STATUS_CANCELED).update(
                 status=ScheduledPostRun.STATUS_PENDING, next_retry_at=None, last_error=""
             )
@@ -627,12 +627,21 @@ def pick_next_shared_file(target: PublishingTarget) -> dict:
     unconfirmed_facebook = set(target.post_logs.filter(
         platform=SocialAccount.FACEBOOK, message__startswith=FACEBOOK_UNCERTAIN
     ).values_list("drive_file_id", flat=True))
+    reserved_video_ids = set(target.scheduled_runs.filter(
+        is_control_scheduled=True, scheduled_for__gte=_backlog_start(timezone.now()),
+    ).exclude(status__in=ScheduledPostRun.TERMINAL_STATUSES).values_list("drive_file_id", flat=True))
 
     for file_obj in media_files:
-        if file_obj["id"] not in unconfirmed_facebook and terminal_map.get(file_obj["id"], set()) != active_platforms:
+        if (
+            file_obj["id"] not in unconfirmed_facebook
+            and file_obj["id"] not in reserved_video_ids
+            and terminal_map.get(file_obj["id"], set()) != active_platforms
+        ):
             return file_obj
     if any(file_obj["id"] in unconfirmed_facebook and terminal_map.get(file_obj["id"], set()) != active_platforms for file_obj in media_files):
         raise PublishingError("No new media available. An unconfirmed Facebook post needs a live-page check.")
+    if any(file_obj["id"] in reserved_video_ids for file_obj in media_files):
+        raise PublishingError("No publishable image or video files available for this slot. Remaining videos are reserved for one-time posts.")
     if media_files:
         raise PublishingError("All unique media files in the configured Google Drive folder have already been published on every active platform. Add new files to continue posting.")
     raise PublishingError("No publishable image or video files found in the configured Google Drive folder.")
@@ -1145,6 +1154,7 @@ def queue_manual_publish(target: PublishingTarget) -> ScheduledPostRun:
     with process_lock(f"manual-queue:{target.pk}") as acquired:
         if not acquired or target.scheduled_runs.filter(
             is_manual=True,
+            is_control_scheduled=False,
             status__in=(*RUN_RETRY_STATUSES, ScheduledPostRun.STATUS_RUNNING),
             scheduled_for__gte=_backlog_start(timezone.now()),
         ).exists():
@@ -1324,6 +1334,13 @@ def publish_due_targets(reference_time=None) -> dict:
 
 
 def _publish_due_targets(now, acquired) -> dict:
+    if acquired:
+        ScheduledPostRun.objects.filter(
+            is_control_scheduled=True, scheduled_for__lt=_backlog_start(now),
+        ).exclude(status__in=ScheduledPostRun.TERMINAL_STATUSES).update(
+            status=ScheduledPostRun.STATUS_SKIPPED, next_retry_at=None, lock_owner="", locked_at=None,
+            last_error="The one-time post expired after the scheduler recovery window.", updated_at=now,
+        )
     success = 0
     failed = 0
     skipped = 0

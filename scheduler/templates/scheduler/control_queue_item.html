@@ -1,0 +1,16 @@
+<li class="queue-item">
+    <div>
+        <strong>{{ run.drive_file_name|default:"Video" }}</strong>
+        <p class="queue-meta identity">
+            <a href="{% url 'scheduler:control_target' run.target_id %}">{{ run.target.owner.username }} · {{ run.target.display_name }}</a>
+            <time datetime="{{ run.scheduled_for|date:'c' }}">{{ run.scheduled_for|date:"d M Y, g:i A T" }}</time>
+            <span class="status {{ run.status }}">{{ run.get_status_display }}</span>
+        </p>
+    </div>
+    {% if can_cancel and run.status == "pending" and not run.attempt_count %}
+        <form method="post" action="{% url 'scheduler:control_cancel' run.pk %}">
+            {% csrf_token %}
+            <button class="button danger" type="submit" aria-label="Cancel {{ run.drive_file_name|default:'video' }}">Cancel</button>
+        </form>
+    {% endif %}
+</li>

@@ -208,6 +208,7 @@ class ScheduledPostRun(models.Model):
     target = models.ForeignKey(PublishingTarget, on_delete=models.CASCADE, related_name="scheduled_runs")
     scheduled_for = models.DateTimeField()
     is_manual = models.BooleanField(default=False, db_default=False)
+    is_control_scheduled = models.BooleanField(default=False, db_default=False)
     drive_file_id = models.CharField(max_length=255, blank=True)
     drive_file_name = models.CharField(max_length=255, blank=True)
     drive_mime_type = models.CharField(max_length=120, blank=True)

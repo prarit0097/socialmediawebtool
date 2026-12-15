@@ -13,7 +13,10 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.http import url_has_allowed_host_and_scheme
+from django.utils import timezone
+from django.urls import reverse
 
+from .control_auth import CONTROL_SESSION
 from .forms import MetaCredentialForm, PublishingTargetForm
 from .models import AIMediaInsight, MediaAsset, MetaCredential, MetaCredentialEvent, PublishingTarget
 from .services.ai import AIServiceError, ai_is_configured, get_or_generate_media_insight
@@ -23,7 +26,7 @@ from .services.drive import DriveConfigError, download_drive_file, get_drive_fil
 from .services.health import build_target_health
 from .services.media_transform import build_instagram_ready_image
 from .services.meta import MetaAPIError, sync_credential_accounts
-from .services.publishing import PublishingError, cancel_removed_slots, publish_due_targets, queue_manual_publish
+from .services.publishing import PublishingError, cancel_removed_slots, get_daily_slots, publish_due_targets, queue_manual_publish
 from .services.proxy import unsign_media_token
 from .services.telegram import send_daily_report
 
@@ -43,6 +46,7 @@ def login_view(request):
         form = AuthenticationForm(request, data=request.POST)
         if form.is_valid():
             auth_login(request, form.get_user())
+            request.session.pop(CONTROL_SESSION, None)
             next_url = request.POST.get("next") or request.GET.get("next")
             if url_has_allowed_host_and_scheme(next_url, {request.get_host()}, require_https=request.is_secure()):
                 return redirect(next_url)
@@ -63,19 +67,26 @@ def logout(request):
 @require_http_methods(["GET", "POST"])
 @login_required
 def dashboard(request):
+    return workspace_dashboard(request, request.user)
+
+
+def workspace_dashboard(request, owner, *, control=False):
+    dashboard_url = reverse("scheduler:control_workspace", args=[owner.pk]) if control else reverse("scheduler:dashboard")
+    target_route = "scheduler:control_target" if control else "scheduler:target_detail"
+    event_source = "workspace_control" if control else "dashboard"
     if request.method == "POST":
         action = request.POST.get("action")
         if action == "add_token":
             form = MetaCredentialForm(request.POST)
             if form.is_valid():
                 credential = form.save(commit=False)
-                credential.owner = request.user
+                credential.owner = owner
                 credential.save()
                 record_credential_event(
                     credential,
                     action=MetaCredentialEvent.ACTION_CREATED,
-                    source="dashboard",
-                    actor=request.META.get("REMOTE_ADDR", ""),
+                    source=event_source,
+                    actor=request.user.get_username() if control else request.META.get("REMOTE_ADDR", ""),
                     note="Credential saved from dashboard.",
                 )
                 try:
@@ -88,17 +99,17 @@ def dashboard(request):
                     record_credential_event(
                         credential,
                         action=MetaCredentialEvent.ACTION_SYNC_FAILED,
-                        source="dashboard",
-                        actor=request.META.get("REMOTE_ADDR", ""),
+                        source=event_source,
+                        actor=request.user.get_username() if control else request.META.get("REMOTE_ADDR", ""),
                         note=str(exc),
                     )
                     messages.error(request, f"Token saved, but sync failed: {exc}")
-                return redirect("scheduler:dashboard")
+                return redirect(dashboard_url)
         elif action == "sync_credential":
-            credential = get_object_or_404(MetaCredential, pk=request.POST.get("credential_id"), owner=request.user)
+            credential = get_object_or_404(MetaCredential, pk=request.POST.get("credential_id"), owner=owner)
             if not credential.is_active:
                 messages.error(request, f"{credential.label} is disabled. Re-enable the credential before syncing.")
-                return redirect("scheduler:dashboard")
+                return redirect(dashboard_url)
             try:
                 result = sync_credential_accounts(credential)
                 messages.success(
@@ -107,23 +118,23 @@ def dashboard(request):
                 )
             except MetaAPIError as exc:
                 messages.error(request, f"Sync failed: {exc}")
-            return redirect("scheduler:dashboard")
+            return redirect(dashboard_url)
         elif action == "delete_credential":
-            credential = get_object_or_404(MetaCredential, pk=request.POST.get("credential_id"), owner=request.user)
+            credential = get_object_or_404(MetaCredential, pk=request.POST.get("credential_id"), owner=owner)
             label = credential.label
-            archive_credential_from_request(credential, request, source="dashboard")
+            archive_credential_from_request(credential, request, source=event_source)
             messages.success(request, f"{label} archived. Existing accounts and targets were preserved.")
-            return redirect("scheduler:dashboard")
+            return redirect(dashboard_url)
         elif action == "restore_credential":
-            credential = get_object_or_404(MetaCredential, pk=request.POST.get("credential_id"), owner=request.user)
+            credential = get_object_or_404(MetaCredential, pk=request.POST.get("credential_id"), owner=owner)
             label = credential.label
-            restore_credential_from_request(credential, request, source="dashboard")
+            restore_credential_from_request(credential, request, source=event_source)
             messages.success(request, f"{label} restored. Sync accounts to refresh Meta assets.")
-            return redirect("scheduler:dashboard")
+            return redirect(dashboard_url)
         elif action == "run_due_posts":
-            if not request.user.is_superuser:
+            if not control and not request.user.is_superuser:
                 messages.error(request, "Only the admin can run this action.")
-                return redirect("scheduler:dashboard")
+                return redirect(dashboard_url)
             result = publish_due_targets()
             messages.success(
                 request,
@@ -135,19 +146,18 @@ def dashboard(request):
                     f"Misconfigured={result.get('misconfigured', 0)} Processed runs={result.get('processed_runs', 0)}"
                 ),
             )
-            return redirect("scheduler:dashboard")
+            return redirect(dashboard_url)
         elif action == "send_report":
-            if not request.user.is_superuser:
+            if not control and not request.user.is_superuser:
                 messages.error(request, "Only the admin can run this action.")
-                return redirect("scheduler:dashboard")
+                return redirect(dashboard_url)
             report = send_daily_report()
             messages.success(request, report["status_message"])
-            return redirect("scheduler:dashboard")
-    else:
-        form = MetaCredentialForm()
+            return redirect(dashboard_url)
+    form = MetaCredentialForm(request.POST if request.method == "POST" and request.POST.get("action") == "add_token" else None)
 
     targets = list(
-        PublishingTarget.objects.filter(owner=request.user).select_related("facebook_account", "instagram_account", "credential").annotate(
+        PublishingTarget.objects.filter(owner=owner).select_related("facebook_account", "instagram_account", "credential").annotate(
             ready_media_asset_count=Count("media_assets", filter=Q(media_assets__status="ready"))
         )
     )
@@ -166,7 +176,9 @@ def dashboard(request):
     ]
     context = {
         "form": form,
-        "credentials": MetaCredential.objects.filter(owner=request.user).prefetch_related("targets"),
+        "credentials": MetaCredential.objects.filter(owner=owner).prefetch_related("targets"),
+        "control_workspace": owner if control else None,
+        "target_route": target_route,
         "active_scheduled_targets": active_scheduled_targets,
         "connected_targets": [item for item in target_items if item["target"].is_connected_pair],
         "unconnected_targets": [item for item in target_items if not item["target"].is_connected_pair],
@@ -181,6 +193,11 @@ def target_detail(request, pk):
         PublishingTarget.objects.filter(owner=request.user).select_related("facebook_account", "instagram_account", "credential"),
         pk=pk,
     )
+    return publishing_target_page(request, target)
+
+
+def publishing_target_page(request, target, *, control=False):
+    route = "scheduler:control_target" if control else "scheduler:target_detail"
     if request.method == "POST":
         action = request.POST.get("action", "save")
         if action == "test_post":
@@ -190,14 +207,14 @@ def target_detail(request, pk):
                 messages.error(request, str(exc))
             else:
                 messages.success(request, "Post queued. The scheduler will publish it to the linked accounts. Refresh to check progress.")
-            return redirect("scheduler:target_detail", pk=target.pk)
+            return redirect(route, pk=target.pk)
         if action == "generate_ai_insight":
             try:
                 insight = get_or_generate_media_insight(target, force=True)
                 messages.success(request, f"AI insight generated for {insight.drive_file_name}.")
             except AIServiceError as exc:
                 messages.error(request, f"AI insight failed: {exc}")
-            return redirect("scheduler:target_detail", pk=target.pk)
+            return redirect(route, pk=target.pk)
         if action == "apply_ai_caption":
             try:
                 insight = get_or_generate_media_insight(target)
@@ -210,17 +227,27 @@ def target_detail(request, pk):
                 messages.success(request, f"AI caption applied from {insight.drive_file_name}.")
             except AIServiceError as exc:
                 messages.error(request, f"AI caption apply failed: {exc}")
-            return redirect("scheduler:target_detail", pk=target.pk)
+            return redirect(route, pk=target.pk)
         form = PublishingTargetForm(request.POST, instance=target)
         old_slots = (target.posts_per_day, target.posting_times, target.posting_window_start, target.posting_window_end)
         if form.is_valid():
             with transaction.atomic():
-                target = form.save()
+                target = form.save(commit=False)
                 new_slots = (target.posts_per_day, target.posting_times, target.posting_window_start, target.posting_window_end)
                 if old_slots != new_slots:
-                    cancel_removed_slots(target)
-            messages.success(request, "Publishing target updated.")
-            return redirect("scheduler:target_detail", pk=target.pk)
+                    PublishingTarget.objects.select_for_update().get(pk=target.pk)
+                    one_time_slots = target.scheduled_runs.filter(
+                        is_control_scheduled=True, scheduled_for__gt=timezone.now(),
+                    ).values_list("scheduled_for", flat=True)
+                    if any(slot in get_daily_slots(target, slot) for slot in one_time_slots):
+                        form.add_error(None, "A one-time video already uses one of these times. Choose another recurring time.")
+                if not form.errors:
+                    target.save()
+                    if old_slots != new_slots:
+                        cancel_removed_slots(target)
+            if not form.errors:
+                messages.success(request, "Publishing target updated.")
+                return redirect(route, pk=target.pk)
     else:
         form = PublishingTargetForm(instance=target)
     latest_ai_insight = target.ai_media_insights.order_by("-updated_at").first()
@@ -229,13 +256,14 @@ def target_detail(request, pk):
         ai_meta = (latest_ai_insight.raw_payload or {}).get("_ai_meta", {})
     context = {
         "target": target,
+        "control_target": control,
         "form": form,
         "health": build_target_health(target),
         "ai_is_configured": ai_is_configured(),
         "latest_ai_insight": latest_ai_insight,
         "latest_ai_meta": ai_meta,
         "posting_timezone": settings.TIME_ZONE,
-        "latest_manual_run": target.scheduled_runs.filter(is_manual=True).order_by("-scheduled_for").first(),
+        "latest_manual_run": target.scheduled_runs.filter(is_manual=True, is_control_scheduled=False).order_by("-scheduled_for").first(),
     }
     return render(request, "scheduler/target_detail.html", context)
 

@@ -4,12 +4,19 @@
 <section class="card" style="max-width: 900px;">
     <div class="section-title">
         <h2>{{ target.display_name }}</h2>
-        <a class="badge" href="{% url 'scheduler:dashboard' %}">Back to dashboard</a>
+        {% if control_target %}
+            <a class="badge" href="{% url 'scheduler:control_workspace' target.owner_id %}">Back to {{ target.owner.username }}</a>
+        {% else %}
+            <a class="badge" href="{% url 'scheduler:dashboard' %}">Back to dashboard</a>
+        {% endif %}
     </div>
     <p class="muted">
         {% if target.facebook_account %}Facebook: {{ target.facebook_account.display_name }}{% endif %}
         {% if target.instagram_account %} | Instagram: {{ target.instagram_account.display_name }}{% endif %}
     </p>
+    {% if control_target %}
+        <p><a class="badge connected" href="{% url 'scheduler:control_schedule' target.pk %}">Schedule a video</a></p>
+    {% endif %}
     <p class="muted">Service account email to share on Google Drive: <strong>{{ app_settings.google_service_account_email|default:"Set GOOGLE_SERVICE_ACCOUNT_EMAIL in env" }}</strong></p>
 
     <div class="health-grid" style="margin-bottom: 16px;">

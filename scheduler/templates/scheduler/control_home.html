@@ -1,0 +1,113 @@
+{% extends "scheduler/control_base.html" %}
+{% block account %}
+<div class="account">
+    <span>{{ user.username }}</span>
+    <form method="post" action="{% url 'scheduler:control_logout' %}">
+        {% csrf_token %}
+        <button class="button quiet" type="submit">Sign out</button>
+    </form>
+</div>
+{% endblock %}
+{% block content %}
+<h1>Workspace Control</h1>
+<p class="lead">Manage profiles, posting schedules and Meta connections across workspaces.</p>
+<div class="overview">
+    <div class="metric"><span>Workspaces</span><strong>{{ workspaces|length }}</strong></div>
+    <div class="metric"><span>Active profiles</span><strong>{{ active_count }}</strong></div>
+    <div class="metric"><span>One-time posts queued</span><strong>{{ queue_count }}</strong></div>
+</div>
+<div class="layout">
+    <section class="panel" aria-labelledby="workspaces-heading">
+        <div class="section-head"><h2 id="workspaces-heading">Workspaces</h2></div>
+        <ul class="list">
+            {% for workspace in workspaces %}
+                <li class="workspace-item">
+                    <div>
+                        <strong>{{ workspace.username }}</strong>
+                        <p class="identity">{{ workspace.profile_count }} profile{{ workspace.profile_count|pluralize }}</p>
+                    </div>
+                    <a class="button" href="{% url 'scheduler:control_workspace' workspace.pk %}" aria-label="Manage {{ workspace.username }}">Manage</a>
+                </li>
+            {% endfor %}
+        </ul>
+    </section>
+    <section class="panel" aria-labelledby="profiles-heading">
+        <div class="section-head"><h2 id="profiles-heading">Publishing profiles</h2></div>
+        <form method="get" class="filters">
+            <label>Search<input type="search" name="q" value="{{ query }}" placeholder="Profile or account name"></label>
+            <label>Workspace
+                <select name="workspace">
+                    <option value="">All workspaces</option>
+                    {% for workspace in workspaces %}
+                        <option value="{{ workspace.pk }}"{% if workspace_id == workspace.pk|stringformat:"s" %} selected{% endif %}>{{ workspace.username }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <button class="button" type="submit">Filter</button>
+            {% if query or workspace_id %}<a class="button" href="{% url 'scheduler:control_home' %}">Clear</a>{% endif %}
+        </form>
+        <ul class="list">
+            {% for target in targets %}
+                <li class="profile-item">
+                    <div>
+                        <h3>{{ target.display_name }}</h3>
+                        <p class="identity">
+                            {{ target.owner.username }}
+                            {% if target.facebook_account %} · Facebook {{ target.facebook_account.display_name }}{% endif %}
+                            {% if target.instagram_account %} · Instagram {{ target.instagram_account.display_name }}{% endif %}
+                        </p>
+                        <p class="profile-state">
+                            {% if not target.is_active or not target.credential.is_active %}
+                                <span class="status">Paused</span>
+                            {% elif not target.drive_folder_id or not target.facebook_account and not target.instagram_account %}
+                                <span class="status misconfigured">Setup needed</span>
+                            {% else %}
+                                <span class="status ready">{{ target.posts_per_day }} recurring per day</span>
+                            {% endif %}
+                        </p>
+                    </div>
+                    <div class="actions">
+                        <a class="button" href="{% url 'scheduler:control_target' target.pk %}" aria-label="Settings for {{ target.display_name }}">Settings</a>
+                        {% if target.is_active and target.credential.is_active and target.drive_folder_id %}
+                            {% if target.facebook_account or target.instagram_account %}
+                                <a class="button primary" href="{% url 'scheduler:control_schedule' target.pk %}" aria-label="Schedule video for {{ target.display_name }}">Schedule video</a>
+                            {% endif %}
+                        {% endif %}
+                    </div>
+                </li>
+            {% empty %}
+                <li class="empty muted">No publishing profiles match these filters.</li>
+            {% endfor %}
+        </ul>
+    </section>
+</div>
+<section class="panel section-gap" id="video-queue" aria-labelledby="queue-heading">
+    <div class="section-head">
+        <h2 id="queue-heading">One-time video queue</h2>
+        {% if queue.has_other_pages %}
+            <nav class="actions" aria-label="Queue pages">
+                {% if queue.has_previous %}<a class="button" href="{% querystring queue=queue.previous_page_number %}#video-queue">Previous</a>{% endif %}
+                <span class="identity">Page {{ queue.number }} of {{ queue.paginator.num_pages }}</span>
+                {% if queue.has_next %}<a class="button" href="{% querystring queue=queue.next_page_number %}#video-queue">Next</a>{% endif %}
+            </nav>
+        {% endif %}
+    </div>
+    <ul class="list">
+        {% for run in queue %}
+            {% include "scheduler/control_queue_item.html" with can_cancel=True %}
+        {% empty %}
+            <li class="empty muted">No one-time videos queued. Select a publishing profile to schedule one.</li>
+        {% endfor %}
+    </ul>
+</section>
+{% if recent %}
+    <section class="panel section-gap" aria-labelledby="recent-heading">
+        <div class="section-head"><h2 id="recent-heading">Recent one-time posts</h2></div>
+        <ul class="list">
+            {% for run in recent %}
+                {% include "scheduler/control_queue_item.html" with can_cancel=False %}
+            {% endfor %}
+        </ul>
+    </section>
+{% endif %}
+{% endblock %}

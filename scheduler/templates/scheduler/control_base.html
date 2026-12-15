@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Workspace Control{% endblock %} · Social Poster</title>
+    <style>{% include "scheduler/control_theme.css" %}</style>
+</head>
+<body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="top">
+        <div class="shell top-inner">
+            <a class="brand" href="{% url 'scheduler:control_home' %}">
+                <span class="brand-mark" aria-hidden="true">SP</span>
+                <span>Social Poster<small>Workspace Control</small></span>
+            </a>
+            {% block account %}{% endblock %}
+        </div>
+    </header>
+    <main class="shell main" id="main" tabindex="-1">
+        {% if messages %}
+            <ul class="notices" aria-label="Notifications">
+                {% for message in messages %}<li class="{{ message.tags }}" role="status">{{ message }}</li>{% endfor %}
+            </ul>
+        {% endif %}
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

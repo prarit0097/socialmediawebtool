@@ -1,0 +1,34 @@
+{% extends "scheduler/control_base.html" %}
+{% block title %}Schedule video{% endblock %}
+{% block content %}
+<div class="narrow">
+    <a class="back" href="{% url 'scheduler:control_home' %}">← Workspace Control</a>
+    <section class="panel panel-pad">
+        <h1>Schedule a video</h1>
+        <p class="lead">{{ target.owner.username }} · {{ target.display_name }}</p>
+        <p class="identity">
+            {% if target.facebook_account %}Facebook {{ target.facebook_account.display_name }}{% endif %}
+            {% if target.facebook_account and target.instagram_account %} · {% endif %}
+            {% if target.instagram_account %}Instagram {{ target.instagram_account.display_name }}{% endif %}
+        </p>
+        {% if issue %}
+            <p class="notice error section-gap" role="alert">{{ issue }}</p>
+            <a class="button" href="{% url 'scheduler:control_target' target.pk %}">Open profile settings</a>
+        {% elif not videos %}
+            <p class="notice section-gap">No videos found in the linked Drive folder.</p>
+            <a class="button" href="{% url 'scheduler:control_target' target.pk %}">Open profile settings</a>
+        {% else %}
+            <form method="post" class="stack section-gap">
+                {% csrf_token %}
+                {{ form.non_field_errors }}
+                <div class="field">{{ form.video.label_tag }}{{ form.video }}{{ form.video.errors }}</div>
+                <div class="field">
+                    {{ form.scheduled_for.label_tag }}{{ form.scheduled_for }}{{ form.scheduled_for.errors }}
+                    <p class="help-text" id="schedule-time-zone">Time zone: {{ time_zone }}. Choose a free time for this profile.</p>
+                </div>
+                <button class="button primary" type="submit">Schedule video</button>
+            </form>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}
