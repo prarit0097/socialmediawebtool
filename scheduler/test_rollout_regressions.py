@@ -22,7 +22,7 @@ from scheduler.services.telegram import build_daily_report_message
 
 class ExistingQueueUpgradeTests(TransactionTestCase):
     old_migration = ("scheduler", "0008_assign_admin_owner")
-    new_migration = ("scheduler", "0009_manual_and_canceled_runs")
+    new_migration = ("scheduler", "0010_scheduledpostrun_is_control_scheduled")
 
     def test_upgrade_keeps_run_state_and_resumes_only_the_unfinished_platform(self):
         executor = MigrationExecutor(connection)
@@ -80,9 +80,12 @@ class ExistingQueueUpgradeTests(TransactionTestCase):
         self.assertEqual(list(Log.objects.order_by("pk").values()), before_logs)
         self.assertEqual(Target.objects.values().get(pk=target.pk), before_target)
         self.assertFalse(ScheduledPostRun.objects.filter(is_manual=True).exists())
+        self.assertFalse(ScheduledPostRun.objects.filter(is_control_scheduled=True).exists())
         # An insert using the previous ORM still succeeds on the expanded schema.
         older_insert = Run.objects.create(**common, scheduled_for=slot + timedelta(days=1))
-        self.assertFalse(ScheduledPostRun.objects.get(pk=older_insert.pk).is_manual)
+        older_run = ScheduledPostRun.objects.get(pk=older_insert.pk)
+        self.assertFalse(older_run.is_manual)
+        self.assertFalse(older_run.is_control_scheduled)
 
         with override_settings(PUBLIC_APP_BASE_URL="https://example.com"), patch(
             "scheduler.services.publishing.list_folder_files", return_value=[
